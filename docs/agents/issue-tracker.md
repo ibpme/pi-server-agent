@@ -11,7 +11,7 @@ Issues and PRDs for this repo live as GitHub issues. Use the `gh` CLI for all op
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **Close**: `gh issue close <number> --comment "..."`
 
-Infer the repo from `git remote -v` — `gh` does this automatically when run inside a clone.
+Repo: `ibpme/pi-server-agent` (`git@github.com:ibpme/pi-server-agent.git`). `gh` infers this automatically from `git remote -v` when run inside a clone, so `--repo` flags are only needed if invoking `gh` outside the repo directory.
 
 ## Pull requests as a triage surface
 
