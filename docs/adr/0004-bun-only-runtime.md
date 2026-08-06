@@ -23,9 +23,14 @@ depended on. Note the upstream pi packages themselves declare `engines.node >= 2
 runtime-agnostic, so the exclusion is ours, not inherited — reversing it means restoring the
 bridge and the second storage adapter, not changing the runtime core.
 
-`bun build --compile` needs care and is not assumed to work as-is: pi-ai defers provider SDK
-loading through lazy API wrappers, and bundling folds reachable lazy chunks into the bundle
-unless code splitting applies — so compiling to a single binary partly defeats the lazy
-per-alias provider loading this server relies on. Amazon Bedrock is a further special case, as
-its AWS SDK is reached through a bundler-opaque Node-only import and needs an explicit
-implementation override to be bundled at all.
+`bun build --compile` remains a plausible deployment shape, which is why provider SDKs are
+registered **eagerly** for now rather than dynamically imported per Model reference alias.
+Lazy per-alias loading was designed and verified — pi-ai's `providers/<kebab-alias>` modules
+export a `<camelAlias>Provider` factory by strict convention — but bundling folds reachable
+lazy chunks into the bundle unless code splitting applies, so laziness would not survive
+compilation anyway. Eager registration is the simpler and more honest default; the lazy path
+stays available if install weight or cold start ever justifies it, since it is a boot-time
+concern with no effect on the wire contract.
+
+Amazon Bedrock is a further special case: its AWS SDK is reached through a bundler-opaque
+Node-only import and needs an explicit implementation override to be bundled at all.
