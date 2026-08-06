@@ -22,7 +22,7 @@ export function mapFinishReason(stopReason: StopReason): OpenAIFinishReason {
   }
 }
 
-const ZERO_USAGE: Usage = {
+export const ZERO_USAGE: Usage = {
   input: 0,
   output: 0,
   cacheRead: 0,

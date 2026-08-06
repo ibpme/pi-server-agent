@@ -1,9 +1,15 @@
 import type { Message } from "@earendil-works/pi-ai";
+import { ZERO_USAGE } from "./completions.ts";
 
 /** Thrown when a caller's request body cannot be honoured under this milestone's contract. */
 export class InvalidRequestError extends Error {
   override readonly name = "InvalidRequestError";
 }
+
+/** Placeholder Model reference for a caller-supplied historical assistant turn: it wasn't
+ * produced by a Run this server drove, so the real provider/model/api that generated it is
+ * unknown and irrelevant — only `content` matters when the turn is replayed as context. */
+const REPLAYED_TURN_MODEL_ID = "unknown";
 
 export interface OpenAITextPart {
   type: "text";
@@ -62,8 +68,8 @@ export function toAgentMessages(messages: readonly OpenAIChatMessage[]): Message
         content: [{ type: "text", text }],
         api: "openai-completions",
         provider: "openai",
-        model: "unknown",
-        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        model: REPLAYED_TURN_MODEL_ID,
+        usage: ZERO_USAGE,
         stopReason: "stop",
         timestamp,
       });
