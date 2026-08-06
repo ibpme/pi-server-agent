@@ -3,7 +3,7 @@ import type { Server } from "bun";
 import { staticKeyAuthenticator } from "./auth/principal.ts";
 import { boot } from "./boot.ts";
 import { createMemoryConversationStore } from "./conversations/memory-store.ts";
-import type { ConversationStore } from "./conversations/store.ts";
+import type { ConversationRef, ConversationStore } from "./conversations/store.ts";
 import { AssistantNotFoundError, ConversationNotFoundError, UnauthorizedError, toErrorResponse } from "./openai/errors.ts";
 import { InvalidRequestError, toAgentMessages, type OpenAIChatMessage } from "./openai/messages.ts";
 import { completeChatCompletion, streamChatCompletion } from "./run.ts";
@@ -98,14 +98,14 @@ export async function createServer(options: CreateServerOptions): Promise<Server
               throw new InvalidRequestError('The last message in "messages" must have role "user"');
             }
 
-            let history: Message[] = [];
-            let conversation: { principal: Principal; id: string } | undefined;
+            let transcript: Message[] = [];
+            let conversation: ConversationRef | undefined;
             const promptMessages = body.conversation_id !== undefined ? toAgentMessages([lastRawMessage]) : toAgentMessages(body.messages);
 
             if (body.conversation_id !== undefined) {
               const principal = await requirePrincipal(authenticate, req);
-              conversation = { principal, id: body.conversation_id };
-              history = (await conversationStore.load(principal, conversation.id)) ?? [];
+              conversation = { principal, conversationId: body.conversation_id };
+              transcript = (await conversationStore.load(conversation)) ?? [];
             }
 
             if (body.stream) {
@@ -113,17 +113,17 @@ export async function createServer(options: CreateServerOptions): Promise<Server
                 assistant,
                 models,
                 promptMessages,
-                history,
-                conversation ? (newMessages) => conversationStore.append(conversation.principal, conversation.id, newMessages) : undefined,
+                transcript,
+                conversation ? (newMessages) => conversationStore.append(conversation, newMessages) : undefined,
               );
               return new Response(stream, {
                 headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" },
               });
             }
 
-            const { completion, newMessages } = await completeChatCompletion(assistant, models, promptMessages, history);
+            const { completion, newMessages } = await completeChatCompletion(assistant, models, promptMessages, transcript);
             if (conversation) {
-              await conversationStore.append(conversation.principal, conversation.id, newMessages);
+              await conversationStore.append(conversation, newMessages);
             }
             return Response.json(completion);
           } catch (error) {
@@ -135,7 +135,7 @@ export async function createServer(options: CreateServerOptions): Promise<Server
         GET: async (req) => {
           try {
             const principal = await requirePrincipal(authenticate, req);
-            const messages = await conversationStore.load(principal, req.params.id);
+            const messages = await conversationStore.load({ principal, conversationId: req.params.id });
             if (!messages) {
               throw new ConversationNotFoundError(req.params.id);
             }
@@ -147,7 +147,7 @@ export async function createServer(options: CreateServerOptions): Promise<Server
         DELETE: async (req) => {
           try {
             const principal = await requirePrincipal(authenticate, req);
-            const existed = await conversationStore.delete(principal, req.params.id);
+            const existed = await conversationStore.delete({ principal, conversationId: req.params.id });
             if (!existed) {
               throw new ConversationNotFoundError(req.params.id);
             }

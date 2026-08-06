@@ -183,7 +183,7 @@ describe("Conversations (conversation_id)", () => {
       body: JSON.stringify({ model: "research-assistant", messages: [{ role: "user", content: "hi" }] }),
     });
 
-    const stored = await conversationStore.load({ id: "alice" }, "should-not-exist");
+    const stored = await conversationStore.load({ principal: { id: "alice" }, conversationId: "should-not-exist" });
     expect(stored).toBeUndefined();
   });
 
@@ -293,6 +293,38 @@ describe("Conversations (conversation_id)", () => {
     const conversation = await fetch(url(server, "/v1/conversations/conv-tools"), { headers: authHeaders("alice-key") });
     const body = (await conversation.json()) as { messages: { role: string }[] };
     expect(body.messages.map((m) => m.role)).toEqual(["user", "assistant", "toolResult", "assistant"]);
+  });
+
+  test("hidden tool traffic is re-fed to the model on the next turn", async () => {
+    const { addTool } = await import("../src/tools/add.ts");
+    const { fauxToolCall } = await import("@earendil-works/pi-ai/providers/faux");
+    const { server, faux } = await startTestServer({ tools: [addTool] });
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("add", { a: 2, b: 3 }, { id: "call-1" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("the sum is 5"),
+    ]);
+    await fetch(url(server, "/v1/chat/completions"), {
+      method: "POST",
+      headers: authHeaders("alice-key"),
+      body: JSON.stringify({ model: "research-assistant", conversation_id: "conv-tools-refeed", messages: [{ role: "user", content: "add 2 and 3" }] }),
+    });
+
+    // The second turn's very first LLM call must already see the first turn's hidden tool
+    // traffic (the toolCall + toolResult), not just its final text.
+    let firstCallRoles: string[] = [];
+    faux.setResponses([
+      (context) => {
+        firstCallRoles = context.messages.map((m) => m.role);
+        return fauxAssistantMessage("got it");
+      },
+    ]);
+    await fetch(url(server, "/v1/chat/completions"), {
+      method: "POST",
+      headers: authHeaders("alice-key"),
+      body: JSON.stringify({ model: "research-assistant", conversation_id: "conv-tools-refeed", messages: [{ role: "user", content: "thanks" }] }),
+    });
+
+    expect(firstCallRoles).toEqual(["user", "assistant", "toolResult", "assistant", "user"]);
   });
 
   test("streaming persists the Transcript too, before the stream closes", async () => {

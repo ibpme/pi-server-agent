@@ -33,11 +33,11 @@ function finalEventFor(message: AssistantMessage): AssistantMessageEvent {
 /** `convertToLlm` is the identity — every AgentMessage this server produces (including tool
  * result turns, since Tools execute server-side) already is a plain pi Message. Tools are
  * wrapped fresh per Run so the concurrency cap in `applyToolSafety` bounds one Run's parallel
- * tool batch rather than every Run the server ever drives. `history` seeds the Agent's initial
- * transcript — the loaded Conversation Transcript for a persisted request, empty for an
+ * tool batch rather than every Run the server ever drives. `transcript` seeds the Agent's
+ * initial state — the loaded Conversation Transcript for a persisted request, empty for an
  * Ephemeral one — and is never echoed back (only `prompt()` input is echoed), unlike `messages`
  * passed to `agent.prompt`. */
-function buildAgent(assistant: ResolvedAssistant, models: MutableModels, history: Message[]): Agent {
+function buildAgent(assistant: ResolvedAssistant, models: MutableModels, transcript: Message[]): Agent {
   return new Agent({
     streamFn: (model, context, options) => models.streamSimple(model, context, options),
     convertToLlm: (messages) => messages as Message[],
@@ -46,7 +46,7 @@ function buildAgent(assistant: ResolvedAssistant, models: MutableModels, history
       model: assistant.model,
       thinkingLevel: assistant.thinkingLevel,
       tools: applyToolSafety(assistant.tools, assistant.toolSafety),
-      messages: history,
+      messages: transcript,
     },
   });
 }
@@ -55,24 +55,24 @@ export interface RunResult {
   completion: ChatCompletion;
   /**
    * Every message this Run produced — the prompt turn plus any hidden tool traffic and the
-   * final assistant message — but not `history`. Callers persist this straight onto the
-   * Transcript (ADR-0003: only the trailing turn is appended, the loaded history is not
+   * final assistant message — but not `transcript`. Callers persist this straight onto the
+   * Transcript (ADR-0003: only the trailing turn is appended, the loaded transcript is not
    * rewritten).
    */
   newMessages: Message[];
 }
 
 /** Non-streaming (`stream: false`) Run: drives the Agent to completion and returns one body.
- * `history` seeds prior Transcript context (empty for Ephemeral requests); `messages` is the
+ * `transcript` seeds prior Transcript context (empty for Ephemeral requests); `messages` is the
  * actual prompt — the full caller array for Ephemeral requests, just the trailing user turn for
  * persisted Conversations (ADR-0003). */
 export async function completeChatCompletion(
   assistant: ResolvedAssistant,
   models: MutableModels,
   messages: Message[],
-  history: Message[] = [],
+  transcript: Message[] = [],
 ): Promise<RunResult> {
-  const agent = buildAgent(assistant, models, history);
+  const agent = buildAgent(assistant, models, transcript);
   let finalMessage: AssistantMessage | undefined;
   let newMessages: Message[] = [];
   const usages: Usage[] = [];
@@ -104,7 +104,7 @@ export async function completeChatCompletion(
   return { completion: toChatCompletion(finalMessage, newCompletionContext(assistant), sumUsage(usages)), newMessages };
 }
 
-/** Streaming (`stream: true`) Run: an SSE body that terminates with `data: [DONE]`. `history`
+/** Streaming (`stream: true`) Run: an SSE body that terminates with `data: [DONE]`. `transcript`
  * seeds prior Transcript context (empty for Ephemeral requests); `messages` is the actual
  * prompt — see `completeChatCompletion` for the same split. `onComplete`, if given, is awaited
  * with every message this Run produced (ADR-0003) after `agent_end` but before `[DONE]` is sent
@@ -114,7 +114,7 @@ export function streamChatCompletion(
   assistant: ResolvedAssistant,
   models: MutableModels,
   messages: Message[],
-  history: Message[] = [],
+  transcript: Message[] = [],
   onComplete?: (newMessages: Message[]) => void | Promise<void>,
 ): ReadableStream<Uint8Array> {
   const ctx = newCompletionContext(assistant);
@@ -133,7 +133,7 @@ export function streamChatCompletion(
         }
       };
 
-      const agent = buildAgent(assistant, models, history);
+      const agent = buildAgent(assistant, models, transcript);
       const sendSse = (sse: SseEvent | null) => {
         if (!sse) return;
         safeEnqueue(formatSseLine(sse.type === "chunk" ? sse.chunk : sse.envelope));

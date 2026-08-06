@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import type { Message } from "@earendil-works/pi-ai";
-import type { Principal } from "../types.ts";
-import type { ConversationStore } from "./store.ts";
+import type { ConversationRef, ConversationStore } from "./store.ts";
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS conversations (
@@ -15,9 +14,8 @@ const SCHEMA = `
 /**
  * `bun:sqlite` ConversationStore — zero extra dependency, durable across restarts. Each
  * Conversation's Transcript is one JSON-serialized row; `append` reads, concatenates, and
- * rewrites it rather than appending in place, which is fine at this milestone's scale. A
- * Postgres implementation would satisfy the same `ConversationStore` port with a `jsonb` column
- * (or normalized message rows) behind identical `load`/`append`/`delete` queries.
+ * rewrites it rather than appending in place, which is fine at this milestone's scale. See
+ * `store.ts` for the Postgres migration seam.
  *
  * Defaults to an in-memory SQLite database — pass a file-backed `Database` for real persistence
  * (e.g. `new Database("conversations.sqlite")`).
@@ -34,17 +32,17 @@ export function createSqliteConversationStore(db: Database = new Database(":memo
   const deleteStmt = db.query<unknown, [string, string]>("DELETE FROM conversations WHERE principal_id = ? AND conversation_id = ?");
 
   return {
-    async load(principal, conversationId) {
-      const row = selectStmt.get(principal.id, conversationId);
+    async load(ref: ConversationRef) {
+      const row = selectStmt.get(ref.principal.id, ref.conversationId);
       return row ? (JSON.parse(row.messages) as Message[]) : undefined;
     },
-    async append(principal, conversationId, messages) {
-      const row = selectStmt.get(principal.id, conversationId);
+    async append(ref: ConversationRef, messages) {
+      const row = selectStmt.get(ref.principal.id, ref.conversationId);
       const existing: Message[] = row ? JSON.parse(row.messages) : [];
-      upsertStmt.run(principal.id, conversationId, JSON.stringify([...existing, ...messages]));
+      upsertStmt.run(ref.principal.id, ref.conversationId, JSON.stringify([...existing, ...messages]));
     },
-    async delete(principal, conversationId) {
-      const { changes } = deleteStmt.run(principal.id, conversationId);
+    async delete(ref: ConversationRef) {
+      const { changes } = deleteStmt.run(ref.principal.id, ref.conversationId);
       return changes > 0;
     },
   };
