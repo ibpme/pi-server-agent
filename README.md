@@ -10,9 +10,11 @@ The OpenAI `model` field does not select an LLM — it selects a server-defined 
 reach a tool the Assistant doesn't own. See `CONTEXT.md` for the full domain vocabulary and
 `docs/adr/` for the design decisions behind this.
 
-**Status**: early milestone (M1) — ephemeral chat only. Every request must carry its full
-`messages` array; there is no `conversation_id` / persisted history yet, and Assistants ship
-with zero tools.
+**Status**: M2 — ephemeral chat with server-owned Tools. Every request must carry its full
+`messages` array; there is no `conversation_id` / persisted history yet. Assistants may declare
+Tools (`AgentTool` objects from `@earendil-works/pi-agent-core`); the server drives the tool
+loop itself and reports tool activity on a namespaced `pi_activity` SSE field — callers are
+never asked to execute anything.
 
 ## Project structure
 
@@ -23,9 +25,12 @@ src/
   boot.ts               Resolves the Assistant roster against pi-ai's model catalogue
   server.ts             Bun.serve routes: /v1/models, /v1/chat/completions
   run.ts                Drives an Agent run to completion or as an SSE stream
+  tools/
+    safety.ts            Per-tool timeout, output size cap, and concurrency cap
+    add.ts                Example Tool (documentation and tests only, not a default capability)
   openai/
     messages.ts          OpenAI request messages -> pi-ai Messages
-    completions.ts        pi-ai AssistantMessage -> OpenAI ChatCompletion / chunks
+    completions.ts        pi-ai AssistantMessage -> OpenAI ChatCompletion / chunks / Activity
     errors.ts             Domain errors -> OpenAI-shaped error responses
 test/                   bun:test suites (one per src module, plus faux-provider integration tests)
 docs/
@@ -60,6 +65,23 @@ await createServer({
     "research-assistant": {
       systemPrompt: "You are a helpful research assistant.",
       model: "anthropic/claude-sonnet-4-5", // provider-alias/model-id from pi-ai's catalogue
+    },
+  },
+});
+```
+
+An Assistant can also own Tools:
+
+```ts
+import { addTool } from "./src/tools/add.ts"; // ships for docs/tests only — not wired in by default
+
+await createServer({
+  assistants: {
+    "research-assistant": {
+      systemPrompt: "You are a helpful research assistant.",
+      model: "anthropic/claude-sonnet-4-5",
+      tools: [addTool],
+      // toolTimeoutMs / toolMaxOutputBytes / toolConcurrency default to 30s / 50KB / 4
     },
   },
 });

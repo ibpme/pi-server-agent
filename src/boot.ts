@@ -1,6 +1,7 @@
 import { ModelsError, type MutableModels } from "@earendil-works/pi-ai";
 import { findEnvKeys } from "@earendil-works/pi-ai/compat";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
+import { DEFAULT_TOOL_CONCURRENCY, DEFAULT_TOOL_MAX_OUTPUT_BYTES, DEFAULT_TOOL_TIMEOUT_MS } from "./tools/safety.ts";
 import type { AssistantsConfig, CreateServerOptions, ResolvedAssistant } from "./types.ts";
 
 /** Thrown when an Assistant roster cannot be resolved against the registered catalogue. */
@@ -66,6 +67,12 @@ async function resolveAssistant(models: MutableModels, name: string, config: Ass
     systemPrompt: config.systemPrompt,
     model,
     thinkingLevel: config.thinkingLevel ?? "off",
+    tools: config.tools ?? [],
+    toolSafety: {
+      timeoutMs: config.toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS,
+      maxOutputBytes: config.toolMaxOutputBytes ?? DEFAULT_TOOL_MAX_OUTPUT_BYTES,
+      concurrency: config.toolConcurrency ?? DEFAULT_TOOL_CONCURRENCY,
+    },
   };
 }
 

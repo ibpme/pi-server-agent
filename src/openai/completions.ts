@@ -56,6 +56,21 @@ function toOpenAIUsage(usage: Usage) {
   return { prompt_tokens: usage.input, completion_tokens: usage.output, total_tokens: usage.totalTokens };
 }
 
+/**
+ * Runtime bookkeeping for a server-executed Tool call — the Activity channel (CONTEXT.md).
+ * Carried on `delta.pi_activity`, namespaced and never mixed into `delta.content`: hidden tool
+ * traffic is observable but is not assistant output.
+ */
+interface ToolActivityBase {
+  toolCallId: string;
+  toolName: string;
+}
+
+export type ToolActivity =
+  | (ToolActivityBase & { type: "tool_start"; args: unknown })
+  | (ToolActivityBase & { type: "tool_update"; partialResult: unknown })
+  | (ToolActivityBase & { type: "tool_end"; result: unknown; isError: boolean });
+
 export interface ChatCompletionChunk {
   id: string;
   object: "chat.completion.chunk";
@@ -64,7 +79,7 @@ export interface ChatCompletionChunk {
   choices: [
     {
       index: 0;
-      delta: { role?: "assistant"; content?: string; reasoning_content?: string };
+      delta: { role?: "assistant"; content?: string; reasoning_content?: string; pi_activity?: ToolActivity };
       finish_reason: OpenAIFinishReason | null;
     },
   ];
@@ -85,11 +100,17 @@ function chunk(ctx: CompletionContext, delta: ChatCompletionChunk["choices"][0][
   };
 }
 
+/** Wraps one Activity update (tool start/update/end) as an SSE chunk carrying only `pi_activity`. */
+export function activityChunk(ctx: CompletionContext, activity: ToolActivity): SseEvent {
+  return chunk(ctx, { pi_activity: activity });
+}
+
 /**
  * Maps one pi-ai AssistantMessageEvent to an OpenAI SSE payload, or `null` for events with no
- * OpenAI wire equivalent (structural start/end markers; tool-call deltas, since zero Tools ship
- * in this milestone). This is where wire-compatibility risk concentrates — see ADR referenced by
- * issue #1: role only appears on the first chunk, and `finish_reason` must land on the final one.
+ * OpenAI wire equivalent (structural start/end markers; tool-call deltas, which the Activity
+ * channel carries instead — see `activityChunk`). This is where wire-compatibility risk
+ * concentrates — see ADR referenced by issue #1: role only appears on the first chunk, and
+ * `finish_reason` must land on the final one.
  */
 export function toChatCompletionChunk(event: AssistantMessageEvent, ctx: CompletionContext): SseEvent | null {
   switch (event.type) {
