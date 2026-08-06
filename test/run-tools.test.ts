@@ -160,7 +160,7 @@ describe("completeChatCompletion — server-owned tool loop", () => {
       fauxAssistantMessage("the sum is 14"),
     ]);
 
-    const completion = await completeChatCompletion(assistant, models, [{ role: "user", content: "add 10 and 4", timestamp: Date.now() }]);
+    const { completion } = await completeChatCompletion(assistant, models, [{ role: "user", content: "add 10 and 4", timestamp: Date.now() }]);
 
     expect(completion.choices[0]?.message.content).toBe("the sum is 14");
     expect(completion.choices[0]?.finish_reason).toBe("stop");

@@ -33,8 +33,11 @@ function finalEventFor(message: AssistantMessage): AssistantMessageEvent {
 /** `convertToLlm` is the identity — every AgentMessage this server produces (including tool
  * result turns, since Tools execute server-side) already is a plain pi Message. Tools are
  * wrapped fresh per Run so the concurrency cap in `applyToolSafety` bounds one Run's parallel
- * tool batch rather than every Run the server ever drives. */
-function buildAgent(assistant: ResolvedAssistant, models: MutableModels): Agent {
+ * tool batch rather than every Run the server ever drives. `history` seeds the Agent's initial
+ * transcript — the loaded Conversation Transcript for a persisted request, empty for an
+ * Ephemeral one — and is never echoed back (only `prompt()` input is echoed), unlike `messages`
+ * passed to `agent.prompt`. */
+function buildAgent(assistant: ResolvedAssistant, models: MutableModels, history: Message[]): Agent {
   return new Agent({
     streamFn: (model, context, options) => models.streamSimple(model, context, options),
     convertToLlm: (messages) => messages as Message[],
@@ -43,14 +46,35 @@ function buildAgent(assistant: ResolvedAssistant, models: MutableModels): Agent 
       model: assistant.model,
       thinkingLevel: assistant.thinkingLevel,
       tools: applyToolSafety(assistant.tools, assistant.toolSafety),
+      messages: history,
     },
   });
 }
 
-/** Non-streaming (`stream: false`) Run: drives the Agent to completion and returns one body. */
-export async function completeChatCompletion(assistant: ResolvedAssistant, models: MutableModels, messages: Message[]): Promise<ChatCompletion> {
-  const agent = buildAgent(assistant, models);
+export interface RunResult {
+  completion: ChatCompletion;
+  /**
+   * Every message this Run produced — the prompt turn plus any hidden tool traffic and the
+   * final assistant message — but not `history`. Callers persist this straight onto the
+   * Transcript (ADR-0003: only the trailing turn is appended, the loaded history is not
+   * rewritten).
+   */
+  newMessages: Message[];
+}
+
+/** Non-streaming (`stream: false`) Run: drives the Agent to completion and returns one body.
+ * `history` seeds prior Transcript context (empty for Ephemeral requests); `messages` is the
+ * actual prompt — the full caller array for Ephemeral requests, just the trailing user turn for
+ * persisted Conversations (ADR-0003). */
+export async function completeChatCompletion(
+  assistant: ResolvedAssistant,
+  models: MutableModels,
+  messages: Message[],
+  history: Message[] = [],
+): Promise<RunResult> {
+  const agent = buildAgent(assistant, models, history);
   let finalMessage: AssistantMessage | undefined;
+  let newMessages: Message[] = [];
   const usages: Usage[] = [];
 
   const unsubscribe = agent.subscribe((event) => {
@@ -58,6 +82,7 @@ export async function completeChatCompletion(assistant: ResolvedAssistant, model
       usages.push(event.message.usage);
     }
     if (event.type === "agent_end") {
+      newMessages = event.messages as Message[];
       // The run's own generated response is always last: prompt echoes are emitted up front,
       // before the live turn starts, and zero Tools means nothing is appended after it.
       const last = event.messages.at(-1);
@@ -76,14 +101,26 @@ export async function completeChatCompletion(assistant: ResolvedAssistant, model
   if (!finalMessage) {
     throw new Error("Run completed without producing an assistant message");
   }
-  return toChatCompletion(finalMessage, newCompletionContext(assistant), sumUsage(usages));
+  return { completion: toChatCompletion(finalMessage, newCompletionContext(assistant), sumUsage(usages)), newMessages };
 }
 
-/** Streaming (`stream: true`) Run: an SSE body that terminates with `data: [DONE]`. */
-export function streamChatCompletion(assistant: ResolvedAssistant, models: MutableModels, messages: Message[]): ReadableStream<Uint8Array> {
+/** Streaming (`stream: true`) Run: an SSE body that terminates with `data: [DONE]`. `history`
+ * seeds prior Transcript context (empty for Ephemeral requests); `messages` is the actual
+ * prompt — see `completeChatCompletion` for the same split. `onComplete`, if given, is awaited
+ * with every message this Run produced (ADR-0003) after `agent_end` but before `[DONE]` is sent
+ * — the caller's chance to persist onto the Transcript before the client sees the stream close.
+ * A rejection is logged and swallowed so a persistence failure never breaks the response. */
+export function streamChatCompletion(
+  assistant: ResolvedAssistant,
+  models: MutableModels,
+  messages: Message[],
+  history: Message[] = [],
+  onComplete?: (newMessages: Message[]) => void | Promise<void>,
+): ReadableStream<Uint8Array> {
   const ctx = newCompletionContext(assistant);
   const encoder = new TextEncoder();
   let closed = false;
+  let newMessages: Message[] = [];
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -96,7 +133,7 @@ export function streamChatCompletion(assistant: ResolvedAssistant, models: Mutab
         }
       };
 
-      const agent = buildAgent(assistant, models);
+      const agent = buildAgent(assistant, models, history);
       const sendSse = (sse: SseEvent | null) => {
         if (!sse) return;
         safeEnqueue(formatSseLine(sse.type === "chunk" ? sse.chunk : sse.envelope));
@@ -109,6 +146,9 @@ export function streamChatCompletion(assistant: ResolvedAssistant, models: Mutab
       let echoesRemaining = messages.length;
       let roleSent = false;
       const unsubscribe = agent.subscribe((event) => {
+        if (event.type === "agent_end") {
+          newMessages = event.messages as Message[];
+        }
         if (event.type === "message_end" && echoesRemaining > 0) {
           echoesRemaining--;
           return;
@@ -163,6 +203,11 @@ export function streamChatCompletion(assistant: ResolvedAssistant, models: Mutab
         await agent.prompt(messages);
       } finally {
         unsubscribe();
+        try {
+          await onComplete?.(newMessages);
+        } catch (error) {
+          console.error("Failed to persist Conversation Transcript:", error);
+        }
         safeEnqueue(formatSseDone());
         if (!closed) {
           controller.close();
