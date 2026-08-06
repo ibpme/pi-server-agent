@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createModels } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { completeChatCompletion, streamChatCompletion } from "../src/run.ts";
+import { DEFAULT_TOOL_CONCURRENCY, DEFAULT_TOOL_MAX_OUTPUT_BYTES, DEFAULT_TOOL_TIMEOUT_MS } from "../src/tools/safety.ts";
 import type { ResolvedAssistant } from "../src/types.ts";
 
 function setup() {
@@ -13,6 +14,8 @@ function setup() {
     systemPrompt: "You are helpful.",
     model: faux.getModel(),
     thinkingLevel: "off",
+    tools: [],
+    toolSafety: { timeoutMs: DEFAULT_TOOL_TIMEOUT_MS, maxOutputBytes: DEFAULT_TOOL_MAX_OUTPUT_BYTES, concurrency: DEFAULT_TOOL_CONCURRENCY },
   };
   return { faux, models, assistant };
 }

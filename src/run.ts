@@ -1,7 +1,18 @@
 import { Agent } from "@earendil-works/pi-agent-core";
 import { uuidv7, type AssistantMessage, type AssistantMessageEvent, type Message, type MutableModels, type Usage } from "@earendil-works/pi-ai";
+import { applyToolSafety } from "./tools/safety.ts";
 import type { ResolvedAssistant } from "./types.ts";
-import { type ChatCompletion, type CompletionContext, formatSseDone, formatSseLine, sumUsage, toChatCompletion, toChatCompletionChunk } from "./openai/completions.ts";
+import {
+  activityChunk,
+  type ChatCompletion,
+  type CompletionContext,
+  formatSseDone,
+  formatSseLine,
+  type SseEvent,
+  sumUsage,
+  toChatCompletion,
+  toChatCompletionChunk,
+} from "./openai/completions.ts";
 
 function newCompletionContext(assistant: ResolvedAssistant): CompletionContext {
   return { id: `chatcmpl-${uuidv7()}`, created: Math.floor(Date.now() / 1000), assistantName: assistant.name };
@@ -19,8 +30,10 @@ function finalEventFor(message: AssistantMessage): AssistantMessageEvent {
   return { type: "done", reason: message.stopReason === "pending" ? "stop" : message.stopReason, message };
 }
 
-/** Zero Tools ship in this milestone: `tools: []` and `convertToLlm` is the identity — every
- * AgentMessage this server produces already is a plain pi Message. */
+/** `convertToLlm` is the identity — every AgentMessage this server produces (including tool
+ * result turns, since Tools execute server-side) already is a plain pi Message. Tools are
+ * wrapped fresh per Run so the concurrency cap in `applyToolSafety` bounds one Run's parallel
+ * tool batch rather than every Run the server ever drives. */
 function buildAgent(assistant: ResolvedAssistant, models: MutableModels): Agent {
   return new Agent({
     streamFn: (model, context, options) => models.streamSimple(model, context, options),
@@ -29,7 +42,7 @@ function buildAgent(assistant: ResolvedAssistant, models: MutableModels): Agent 
       systemPrompt: assistant.systemPrompt,
       model: assistant.model,
       thinkingLevel: assistant.thinkingLevel,
-      tools: [],
+      tools: applyToolSafety(assistant.tools, assistant.toolSafety),
     },
   });
 }
@@ -84,11 +97,11 @@ export function streamChatCompletion(assistant: ResolvedAssistant, models: Mutab
       };
 
       const agent = buildAgent(assistant, models);
-      const emitSse = (event: AssistantMessageEvent) => {
-        const sse = toChatCompletionChunk(event, ctx);
+      const sendSse = (sse: SseEvent | null) => {
         if (!sse) return;
         safeEnqueue(formatSseLine(sse.type === "chunk" ? sse.chunk : sse.envelope));
       };
+      const emitSse = (event: AssistantMessageEvent) => sendSse(toChatCompletionChunk(event, ctx));
 
       // `agent.prompt(messages)` re-emits every input message as a message_start/message_end
       // pair before the live turn starts (see agentLoop's per-prompt echo). Skip exactly that
@@ -112,14 +125,37 @@ export function streamChatCompletion(assistant: ResolvedAssistant, models: Mutab
           return;
         }
         if (event.type === "message_end") {
-          const message = event.message as AssistantMessage;
+          const message = event.message;
+          if (message.role !== "assistant") {
+            // Tool result turns are hidden tool traffic (CONTEXT.md: Transcript), never
+            // delta.content — their Activity was already reported via tool_execution_end.
+            return;
+          }
           if (!roleSent) {
             // The run failed before any partial update ever streamed (e.g. handleRunFailure) —
             // still announce the role once so the finish/error chunk isn't the first chunk sent.
             emitSse({ type: "start", partial: message });
             roleSent = true;
           }
+          if (message.stopReason === "toolUse") {
+            // Tools are server-owned (issue #2): the loop keeps running past this turn, so it
+            // is never the Run's terminal message. Callers must never see finish_reason
+            // "tool_calls" — they are never asked to execute anything.
+            return;
+          }
           emitSse(finalEventFor(message));
+          return;
+        }
+        if (event.type === "tool_execution_start") {
+          sendSse(activityChunk(ctx, { type: "tool_start", toolCallId: event.toolCallId, toolName: event.toolName, args: event.args }));
+          return;
+        }
+        if (event.type === "tool_execution_update") {
+          sendSse(activityChunk(ctx, { type: "tool_update", toolCallId: event.toolCallId, toolName: event.toolName, partialResult: event.partialResult }));
+          return;
+        }
+        if (event.type === "tool_execution_end") {
+          sendSse(activityChunk(ctx, { type: "tool_end", toolCallId: event.toolCallId, toolName: event.toolName, result: event.result, isError: event.isError }));
         }
       });
 
