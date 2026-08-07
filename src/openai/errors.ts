@@ -26,6 +26,25 @@ export class ConversationNotFoundError extends Error {
   }
 }
 
+/** Thrown when a chat request arrives for a Conversation that already has an active Run
+ * (issue #4: one Run per Conversation, enforced, with no hidden queueing). */
+export class RunInProgressError extends Error {
+  override readonly name = "RunInProgressError";
+  constructor(conversationId: string) {
+    super(`Conversation "${conversationId}" already has a Run in progress`);
+  }
+}
+
+/** Thrown when `cancel`/`steer` addresses a Conversation with no Run active in this process
+ * (issue #4: single-process reach — cancel and steer find a Run only in the process running it,
+ * so multi-node deployments need sticky routing by conversation). */
+export class RunNotFoundError extends Error {
+  override readonly name = "RunNotFoundError";
+  constructor(conversationId: string) {
+    super(`No active Run for Conversation "${conversationId}" in this process`);
+  }
+}
+
 export interface OpenAIErrorEnvelope {
   error: {
     message: string;
@@ -64,6 +83,18 @@ export function toErrorResponse(error: unknown): Response {
   if (error instanceof ConversationNotFoundError) {
     return jsonResponse(
       { error: { message: error.message, type: "invalid_request_error", code: "conversation_not_found" } } satisfies OpenAIErrorEnvelope,
+      404,
+    );
+  }
+  if (error instanceof RunInProgressError) {
+    return jsonResponse(
+      { error: { message: error.message, type: "invalid_request_error", code: "run_in_progress" } } satisfies OpenAIErrorEnvelope,
+      409,
+    );
+  }
+  if (error instanceof RunNotFoundError) {
+    return jsonResponse(
+      { error: { message: error.message, type: "invalid_request_error", code: "run_not_found" } } satisfies OpenAIErrorEnvelope,
       404,
     );
   }

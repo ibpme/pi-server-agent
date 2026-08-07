@@ -10,15 +10,18 @@ The OpenAI `model` field does not select an LLM — it selects a server-defined 
 reach a tool the Assistant doesn't own. See `CONTEXT.md` for the full domain vocabulary and
 `docs/adr/` for the design decisions behind this.
 
-**Status**: M3 — persisted Conversations. A request with no `conversation_id` is Ephemeral: its
-`messages` array is honoured verbatim and nothing is persisted (M2 behaviour, unchanged). A
-request with `conversation_id` addresses a persisted Conversation scoped to the caller's
-Principal (resolved from `Authorization: Bearer`): the stored Transcript is authoritative, so
-only the trailing user turn is appended and the rest of `messages` is ignored (ADR-0003) — a
-naive client that resends its whole history needs no special handling. Assistants may declare
-Tools (`AgentTool` objects from `@earendil-works/pi-agent-core`); the server drives the tool
-loop itself, persists the hidden tool traffic into the Transcript, and reports tool activity on
-a namespaced `pi_activity` SSE field — callers are never asked to execute anything.
+**Status**: M4 — Run lifecycle: Cancellation, Steering, single-Run enforcement. A request with no
+`conversation_id` is Ephemeral: its `messages` array is honoured verbatim and nothing is
+persisted (M2 behaviour, unchanged). A request with `conversation_id` addresses a persisted
+Conversation scoped to the caller's Principal (resolved from `Authorization: Bearer`): the
+stored Transcript is authoritative, so only the trailing user turn is appended and the rest of
+`messages` is ignored (ADR-0003) — a naive client that resends its whole history needs no
+special handling. Assistants may declare Tools (`AgentTool` objects from
+`@earendil-works/pi-agent-core`); the server drives the tool loop itself, persists the hidden
+tool traffic into the Transcript, and reports tool activity on a namespaced `pi_activity` SSE
+field — callers are never asked to execute anything. A Conversation with an active Run rejects a
+concurrent chat request with `409 run_in_progress`; `POST /v1/conversations/:id/cancel` and
+`.../steer` reach that Run's live Agent instance to end it early or redirect it mid-flight.
 
 ## Project structure
 
@@ -27,8 +30,9 @@ src/
   index.ts              Library entry point (createServer, types)
   types.ts              AssistantConfig / CreateServerOptions / ResolvedAssistant / Principal
   boot.ts               Resolves the Assistant roster against pi-ai's model catalogue
-  server.ts             Bun.serve routes: /v1/models, /v1/chat/completions, /v1/conversations/:id
+  server.ts             Bun.serve routes: /v1/models, /v1/chat/completions, /v1/conversations/:id (+ /cancel, /steer)
   run.ts                Drives an Agent run to completion or as an SSE stream
+  run-registry.ts       Live-run registry backing single-Run enforcement, Cancellation, Steering
   auth/
     principal.ts          Authenticator type + staticKeyAuthenticator (env-var key list, default)
   conversations/
@@ -149,6 +153,37 @@ await createServer({
   conversationStore: createSqliteConversationStore(new Database("conversations.sqlite")),
 });
 ```
+
+### Run lifecycle: Cancellation, Steering, single-Run enforcement
+
+A Conversation runs at most one Run at a time — a chat request that arrives while one is already
+active gets `409 run_in_progress` rather than being queued or auto-cancelling the first. A
+disconnecting client (`req.signal`, verified to fire on Bun) cancels its own Run automatically;
+`POST /v1/conversations/:id/cancel` does the same from a separate connection:
+
+```bash
+curl -X POST http://localhost:3000/v1/conversations/conv-1/cancel \
+  -H 'authorization: Bearer sk-alice-secret'   # 204; 404 run_not_found if nothing is active
+```
+
+Either way, Cancellation keeps whatever partial assistant output the Run produced and writes a
+synthetic error result for every tool call still unresolved (ADR-0003) — the Transcript stays a
+valid provider context, so the next turn just works, including "stop, that's enough, now do X".
+
+`POST /v1/conversations/:id/steer` redirects a Run already in flight by injecting a message that
+lands after the current tool batch and before the next LLM call:
+
+```bash
+curl -X POST http://localhost:3000/v1/conversations/conv-1/steer \
+  -H 'content-type: application/json' \
+  -H 'authorization: Bearer sk-alice-secret' \
+  -d '{"content": "actually, focus on X instead"}'   # 202; 404 run_not_found if nothing is active
+```
+
+The effect lands on the SSE stream held by whoever's connection started the Run, not the caller
+of `/steer` — a disconnect aborts, so a live Run always has exactly one connected streamer. Both
+endpoints only reach a Run in the process that's driving it (single-process reach); a multi-node
+deployment needs sticky routing by `conversation_id` for them to work.
 
 ## Development
 

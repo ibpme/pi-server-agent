@@ -4,9 +4,10 @@ import { staticKeyAuthenticator } from "./auth/principal.ts";
 import { boot } from "./boot.ts";
 import { createMemoryConversationStore } from "./conversations/memory-store.ts";
 import type { ConversationRef, ConversationStore } from "./conversations/store.ts";
-import { AssistantNotFoundError, ConversationNotFoundError, UnauthorizedError, toErrorResponse } from "./openai/errors.ts";
+import { AssistantNotFoundError, ConversationNotFoundError, RunNotFoundError, UnauthorizedError, toErrorResponse } from "./openai/errors.ts";
 import { InvalidRequestError, toAgentMessages, type OpenAIChatMessage } from "./openai/messages.ts";
-import { completeChatCompletion, streamChatCompletion } from "./run.ts";
+import { completeChatCompletion, streamChatCompletion, type RunControl } from "./run.ts";
+import { createLiveRunRegistry } from "./run-registry.ts";
 import type { Authenticator, CreateServerOptions, Principal, ResolvedAssistant } from "./types.ts";
 
 interface ChatCompletionsRequestBody {
@@ -45,6 +46,25 @@ async function parseRequestBody(req: Request): Promise<ChatCompletionsRequestBod
   return { model, messages: messages as OpenAIChatMessage[], stream, conversation_id: conversationId };
 }
 
+/** Body for `POST /v1/conversations/:id/steer` — a plain-text redirect (CONTEXT.md: Steering).
+ * Not OpenAI-shaped: Steering has no OpenAI equivalent. */
+async function parseSteerRequestBody(req: Request): Promise<string> {
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    throw new InvalidRequestError("Request body must be valid JSON");
+  }
+  if (typeof body !== "object" || body === null || typeof (body as Record<string, unknown>).content !== "string") {
+    throw new InvalidRequestError('Request body must be a JSON object with a string "content" field');
+  }
+  const content = (body as Record<string, unknown>).content as string;
+  if (content.length === 0) {
+    throw new InvalidRequestError('"content" must not be empty');
+  }
+  return content;
+}
+
 function modelsListResponse(assistants: readonly ResolvedAssistant[], createdAt: number): Response {
   return Response.json({
     object: "list",
@@ -77,6 +97,7 @@ export async function createServer(options: CreateServerOptions): Promise<Server
   const bootTime = Math.floor(Date.now() / 1000);
   const conversationStore: ConversationStore = options.conversationStore ?? createMemoryConversationStore();
   const authenticate: Authenticator = options.authenticate ?? staticKeyAuthenticator();
+  const runRegistry = createLiveRunRegistry();
 
   return Bun.serve({
     port: options.port,
@@ -86,6 +107,7 @@ export async function createServer(options: CreateServerOptions): Promise<Server
       },
       "/v1/chat/completions": {
         POST: async (req) => {
+          let conversation: ConversationRef | undefined;
           try {
             const body = await parseRequestBody(req);
             const assistant = assistantsByName.get(body.model);
@@ -99,14 +121,36 @@ export async function createServer(options: CreateServerOptions): Promise<Server
             }
 
             let transcript: Message[] = [];
-            let conversation: ConversationRef | undefined;
             const promptMessages = body.conversation_id !== undefined ? toAgentMessages([lastRawMessage]) : toAgentMessages(body.messages);
 
             if (body.conversation_id !== undefined) {
               const principal = await requirePrincipal(authenticate, req);
               conversation = { principal, conversationId: body.conversation_id };
-              transcript = (await conversationStore.load(conversation)) ?? [];
+              // Reserved synchronously, before any further `await`, so two concurrent requests
+              // for the same Conversation can never both pass this check (issue #4: one Run per
+              // Conversation, enforced, with no hidden queueing). Once reserved, ownership of the
+              // slot passes to `run.ts` (`runControl.onSettled` always releases it) — except for
+              // this one window, loading the Transcript, which can still throw before `run.ts`
+              // ever takes over, so it must release the reservation itself on failure.
+              runRegistry.reserve(conversation);
+              try {
+                transcript = (await conversationStore.load(conversation)) ?? [];
+              } catch (loadError) {
+                runRegistry.release(conversation);
+                throw loadError;
+              }
             }
+
+            // Narrowed once, outside any closure, so `onAgentReady`/`onSettled`/`append` below
+            // close over a Conversation TypeScript already knows is defined — no `!` needed.
+            const activeConversation = conversation;
+            const runControl: RunControl = activeConversation
+              ? {
+                  signal: req.signal,
+                  onAgentReady: (agent) => runRegistry.resolve(activeConversation, agent),
+                  onSettled: () => runRegistry.release(activeConversation),
+                }
+              : { signal: req.signal };
 
             if (body.stream) {
               const stream = streamChatCompletion(
@@ -114,18 +158,52 @@ export async function createServer(options: CreateServerOptions): Promise<Server
                 models,
                 promptMessages,
                 transcript,
-                conversation ? (newMessages) => conversationStore.append(conversation, newMessages) : undefined,
+                activeConversation ? (newMessages) => conversationStore.append(activeConversation, newMessages) : undefined,
+                runControl,
               );
               return new Response(stream, {
                 headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" },
               });
             }
 
-            const { completion, newMessages } = await completeChatCompletion(assistant, models, promptMessages, transcript);
+            const { completion, newMessages } = await completeChatCompletion(assistant, models, promptMessages, transcript, runControl);
             if (conversation) {
               await conversationStore.append(conversation, newMessages);
             }
             return Response.json(completion);
+          } catch (error) {
+            return toErrorResponse(error);
+          }
+        },
+      },
+      "/v1/conversations/:id/cancel": {
+        POST: async (req) => {
+          try {
+            const principal = await requirePrincipal(authenticate, req);
+            const conversation = { principal, conversationId: req.params.id };
+            const agent = runRegistry.get(conversation);
+            if (!agent) {
+              throw new RunNotFoundError(req.params.id);
+            }
+            agent.abort();
+            return new Response(null, { status: 204 });
+          } catch (error) {
+            return toErrorResponse(error);
+          }
+        },
+      },
+      "/v1/conversations/:id/steer": {
+        POST: async (req) => {
+          try {
+            const principal = await requirePrincipal(authenticate, req);
+            const conversation = { principal, conversationId: req.params.id };
+            const agent = runRegistry.get(conversation);
+            if (!agent) {
+              throw new RunNotFoundError(req.params.id);
+            }
+            const content = await parseSteerRequestBody(req);
+            agent.steer({ role: "user", content, timestamp: Date.now() });
+            return new Response(null, { status: 202 });
           } catch (error) {
             return toErrorResponse(error);
           }

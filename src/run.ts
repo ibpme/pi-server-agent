@@ -19,6 +19,48 @@ function newCompletionContext(assistant: ResolvedAssistant): CompletionContext {
 }
 
 /**
+ * The caller's hooks into a Run's Agent instance (issue #4: live-run registry, Cancellation).
+ * `onAgentReady` fires synchronously once the Agent exists, before it starts prompting — the
+ * caller's one chance to register it (e.g. in a `LiveRunRegistry`) before the Run can be
+ * observed from outside. `onSettled` fires once the Run has fully finished, in the same
+ * `finally` block that tears down the event subscription — the caller's cue to deregister.
+ * `signal`, when given, aborts the Run (`agent.abort()`) on `abort` — wired from `req.signal` so
+ * a client disconnect cancels the Run without a separate `/cancel` call.
+ *
+ * ADR-0003 validity (every unresolved tool call gets a synthetic error result) is upheld by
+ * pi-agent-core's own agent-loop, not by this server — confirmed for the sequential and
+ * single-call cases this milestone's tests exercise. A known gap: `pi-agent-core`'s parallel
+ * tool-batch dispatcher can drop a *not-yet-started* call from a multi-call batch entirely (no
+ * result at all, not even a synthetic one) if abort lands between two calls' dispatch, rather
+ * than during one already in flight — a vendored-dependency limitation, not something this
+ * server's wiring can fix from the outside.
+ */
+export interface RunControl {
+  signal?: AbortSignal;
+  onAgentReady?: (agent: Agent) => void;
+  onSettled?: () => void;
+}
+
+function wireRunControl(agent: Agent, runControl: RunControl | undefined): void {
+  const signal = runControl?.signal;
+  if (signal) {
+    if (signal.aborted) {
+      // `addEventListener("abort", ...)` alone would silently miss this: a signal that fired
+      // before the Agent even existed never fires its "abort" event again for a listener added
+      // afterward, and `agent.abort()` is itself a no-op until `agent.prompt()` has started (no
+      // active run to abort yet). Queue the call instead — `prompt()` is invoked synchronously
+      // right after this function returns, and sets up its active run synchronously too (before
+      // its own first internal `await`), so by the time this microtask runs, there is a run to
+      // abort.
+      queueMicrotask(() => agent.abort());
+    } else {
+      signal.addEventListener("abort", () => agent.abort());
+    }
+  }
+  runControl?.onAgentReady?.(agent);
+}
+
+/**
  * The Agent wraps pi-ai's terminal `done`/`error` wire events straight into its own
  * `message_end` — unlike every other delta, they never pass through `message_update` and so
  * never reach an AssistantMessageEvent-shaped listener. Reconstruct one from the final message.
@@ -71,8 +113,10 @@ export async function completeChatCompletion(
   models: MutableModels,
   messages: Message[],
   transcript: Message[] = [],
+  runControl?: RunControl,
 ): Promise<RunResult> {
   const agent = buildAgent(assistant, models, transcript);
+  wireRunControl(agent, runControl);
   let finalMessage: AssistantMessage | undefined;
   let newMessages: Message[] = [];
   const usages: Usage[] = [];
@@ -96,6 +140,7 @@ export async function completeChatCompletion(
     await agent.prompt(messages);
   } finally {
     unsubscribe();
+    runControl?.onSettled?.();
   }
 
   if (!finalMessage) {
@@ -116,6 +161,7 @@ export function streamChatCompletion(
   messages: Message[],
   transcript: Message[] = [],
   onComplete?: (newMessages: Message[]) => void | Promise<void>,
+  runControl?: RunControl,
 ): ReadableStream<Uint8Array> {
   const ctx = newCompletionContext(assistant);
   const encoder = new TextEncoder();
@@ -134,6 +180,7 @@ export function streamChatCompletion(
       };
 
       const agent = buildAgent(assistant, models, transcript);
+      wireRunControl(agent, runControl);
       const sendSse = (sse: SseEvent | null) => {
         if (!sse) return;
         safeEnqueue(formatSseLine(sse.type === "chunk" ? sse.chunk : sse.envelope));
@@ -208,6 +255,7 @@ export function streamChatCompletion(
         } catch (error) {
           console.error("Failed to persist Conversation Transcript:", error);
         }
+        runControl?.onSettled?.();
         safeEnqueue(formatSseDone());
         if (!closed) {
           controller.close();
