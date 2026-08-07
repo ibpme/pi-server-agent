@@ -57,7 +57,7 @@ export function toAgentMessages(messages: readonly OpenAIChatMessage[]): Message
       continue;
     }
     if (message.role === "tool") {
-      throw new InvalidRequestError("Tool messages are not supported — zero Tools ship in this milestone");
+      throw new InvalidRequestError("Client Tool messages are not yet supported");
     }
     const text = resolveContentText(message.content);
     if (message.role === "user") {
