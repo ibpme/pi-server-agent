@@ -141,11 +141,14 @@ export async function createServer(options: CreateServerOptions): Promise<Server
               }
             }
 
-            const runControl: RunControl | undefined = conversation
+            // Narrowed once, outside any closure, so `onAgentReady`/`onSettled`/`append` below
+            // close over a Conversation TypeScript already knows is defined — no `!` needed.
+            const activeConversation = conversation;
+            const runControl: RunControl = activeConversation
               ? {
                   signal: req.signal,
-                  onAgentReady: (agent) => runRegistry.resolve(conversation!, agent),
-                  onSettled: () => runRegistry.release(conversation!),
+                  onAgentReady: (agent) => runRegistry.resolve(activeConversation, agent),
+                  onSettled: () => runRegistry.release(activeConversation),
                 }
               : { signal: req.signal };
 
@@ -155,7 +158,7 @@ export async function createServer(options: CreateServerOptions): Promise<Server
                 models,
                 promptMessages,
                 transcript,
-                conversation ? (newMessages) => conversationStore.append(conversation!, newMessages) : undefined,
+                activeConversation ? (newMessages) => conversationStore.append(activeConversation, newMessages) : undefined,
                 runControl,
               );
               return new Response(stream, {

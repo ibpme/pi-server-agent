@@ -26,6 +26,14 @@ function newCompletionContext(assistant: ResolvedAssistant): CompletionContext {
  * `finally` block that tears down the event subscription — the caller's cue to deregister.
  * `signal`, when given, aborts the Run (`agent.abort()`) on `abort` — wired from `req.signal` so
  * a client disconnect cancels the Run without a separate `/cancel` call.
+ *
+ * ADR-0003 validity (every unresolved tool call gets a synthetic error result) is upheld by
+ * pi-agent-core's own agent-loop, not by this server — confirmed for the sequential and
+ * single-call cases this milestone's tests exercise. A known gap: `pi-agent-core`'s parallel
+ * tool-batch dispatcher can drop a *not-yet-started* call from a multi-call batch entirely (no
+ * result at all, not even a synthetic one) if abort lands between two calls' dispatch, rather
+ * than during one already in flight — a vendored-dependency limitation, not something this
+ * server's wiring can fix from the outside.
  */
 export interface RunControl {
   signal?: AbortSignal;
@@ -34,8 +42,20 @@ export interface RunControl {
 }
 
 function wireRunControl(agent: Agent, runControl: RunControl | undefined): void {
-  if (runControl?.signal) {
-    runControl.signal.addEventListener("abort", () => agent.abort());
+  const signal = runControl?.signal;
+  if (signal) {
+    if (signal.aborted) {
+      // `addEventListener("abort", ...)` alone would silently miss this: a signal that fired
+      // before the Agent even existed never fires its "abort" event again for a listener added
+      // afterward, and `agent.abort()` is itself a no-op until `agent.prompt()` has started (no
+      // active run to abort yet). Queue the call instead — `prompt()` is invoked synchronously
+      // right after this function returns, and sets up its active run synchronously too (before
+      // its own first internal `await`), so by the time this microtask runs, there is a run to
+      // abort.
+      queueMicrotask(() => agent.abort());
+    } else {
+      signal.addEventListener("abort", () => agent.abort());
+    }
   }
   runControl?.onAgentReady?.(agent);
 }

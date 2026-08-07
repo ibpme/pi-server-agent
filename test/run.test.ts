@@ -174,8 +174,10 @@ describe("RunControl", () => {
     });
 
     expect(settled).toBe(true);
-    // An already-aborted signal short-circuits the Run before it produces real content.
-    expect(completion.choices[0]?.finish_reason).toBe("stop");
+    // `finish_reason` alone can't distinguish this from a normal completion (both an "aborted"
+    // and a real "stop" map to the same OpenAI value) — assert on content instead: an
+    // already-aborted signal must short-circuit the Run before the scripted response is used.
+    expect(completion.choices[0]?.message.content).not.toBe("hi");
   });
 
   test("streamChatCompletion: onAgentReady/onSettled bracket the Run, and signal abort cancels it", async () => {

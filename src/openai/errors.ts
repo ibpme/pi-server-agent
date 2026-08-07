@@ -36,7 +36,8 @@ export class RunInProgressError extends Error {
 }
 
 /** Thrown when `cancel`/`steer` addresses a Conversation with no Run active in this process
- * (CONTEXT.md: single-process reach — cancel and steer find a Run only in the process running it). */
+ * (issue #4: single-process reach — cancel and steer find a Run only in the process running it,
+ * so multi-node deployments need sticky routing by conversation). */
 export class RunNotFoundError extends Error {
   override readonly name = "RunNotFoundError";
   constructor(conversationId: string) {
