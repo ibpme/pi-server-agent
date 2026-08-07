@@ -71,6 +71,18 @@ export type ToolActivity =
   | (ToolActivityBase & { type: "tool_update"; partialResult: unknown })
   | (ToolActivityBase & { type: "tool_end"; result: unknown; isError: boolean });
 
+/**
+ * Runtime bookkeeping for a mid-Run context compaction (CONTEXT.md: Context strategy,
+ * Activity) — only ever emitted for an Assistant whose `contextStrategy` is `"compact"`.
+ * `tokensBefore` is the estimate that tripped the compaction threshold on `compaction_start`,
+ * and pi's own pre-compaction estimate (usually the same figure) on `compaction_end`.
+ */
+export type CompactionActivity =
+  | { type: "compaction_start"; tokensBefore: number }
+  | { type: "compaction_end"; tokensBefore: number; usage?: Usage };
+
+export type Activity = ToolActivity | CompactionActivity;
+
 export interface ChatCompletionChunk {
   id: string;
   object: "chat.completion.chunk";
@@ -79,7 +91,7 @@ export interface ChatCompletionChunk {
   choices: [
     {
       index: 0;
-      delta: { role?: "assistant"; content?: string; reasoning_content?: string; pi_activity?: ToolActivity };
+      delta: { role?: "assistant"; content?: string; reasoning_content?: string; pi_activity?: Activity };
       finish_reason: OpenAIFinishReason | null;
     },
   ];
@@ -100,8 +112,8 @@ function chunk(ctx: CompletionContext, delta: ChatCompletionChunk["choices"][0][
   };
 }
 
-/** Wraps one Activity update (tool start/update/end) as an SSE chunk carrying only `pi_activity`. */
-export function activityChunk(ctx: CompletionContext, activity: ToolActivity): SseEvent {
+/** Wraps one Activity update (tool or compaction) as an SSE chunk carrying only `pi_activity`. */
+export function activityChunk(ctx: CompletionContext, activity: Activity): SseEvent {
   return chunk(ctx, { pi_activity: activity });
 }
 

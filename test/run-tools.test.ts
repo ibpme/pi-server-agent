@@ -22,6 +22,7 @@ function setup(tools: AgentTool[], toolSafety: Partial<ToolSafetyOptions> = {}) 
       maxOutputBytes: toolSafety.maxOutputBytes ?? DEFAULT_TOOL_MAX_OUTPUT_BYTES,
       concurrency: toolSafety.concurrency ?? DEFAULT_TOOL_CONCURRENCY,
     },
+    contextStrategy: "error",
   };
   return { faux, models, assistant };
 }

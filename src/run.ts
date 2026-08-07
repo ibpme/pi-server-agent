@@ -1,5 +1,6 @@
-import { Agent } from "@earendil-works/pi-agent-core";
+import { Agent, convertToLlm as convertAgentMessagesToLlm } from "@earendil-works/pi-agent-core";
 import { uuidv7, type AssistantMessage, type AssistantMessageEvent, type Message, type MutableModels, type Usage } from "@earendil-works/pi-ai";
+import { applyContextStrategy } from "./context/strategy.ts";
 import { applyToolSafety } from "./tools/safety.ts";
 import type { ResolvedAssistant } from "./types.ts";
 import {
@@ -13,6 +14,7 @@ import {
   toChatCompletion,
   toChatCompletionChunk,
 } from "./openai/completions.ts";
+import { ContextLimitError, toErrorEnvelope } from "./openai/errors.ts";
 
 function newCompletionContext(assistant: ResolvedAssistant): CompletionContext {
   return { id: `chatcmpl-${uuidv7()}`, created: Math.floor(Date.now() / 1000), assistantName: assistant.name };
@@ -72,17 +74,19 @@ function finalEventFor(message: AssistantMessage): AssistantMessageEvent {
   return { type: "done", reason: message.stopReason === "pending" ? "stop" : message.stopReason, message };
 }
 
-/** `convertToLlm` is the identity — every AgentMessage this server produces (including tool
- * result turns, since Tools execute server-side) already is a plain pi Message. Tools are
- * wrapped fresh per Run so the concurrency cap in `applyToolSafety` bounds one Run's parallel
- * tool batch rather than every Run the server ever drives. `transcript` seeds the Agent's
- * initial state — the loaded Conversation Transcript for a persisted request, empty for an
- * Ephemeral one — and is never echoed back (only `prompt()` input is echoed), unlike `messages`
- * passed to `agent.prompt`. */
+/** `convertToLlm` is pi-agent-core's own converter, not the identity: every AgentMessage this
+ * server produces on its own (including tool result turns, since Tools execute server-side)
+ * already is a plain pi Message, but a `"compact"` Context strategy (issue #5) can insert a
+ * `compactionSummary` AgentMessage into the live transcript, which needs pi's own wrapping into
+ * a real user-role Message before it can go out over the wire. Tools are wrapped fresh per Run
+ * so the concurrency cap in `applyToolSafety` bounds one Run's parallel tool batch rather than
+ * every Run the server ever drives. `transcript` seeds the Agent's initial state — the loaded
+ * Conversation Transcript for a persisted request, empty for an Ephemeral one — and is never
+ * echoed back (only `prompt()` input is echoed), unlike `messages` passed to `agent.prompt`. */
 function buildAgent(assistant: ResolvedAssistant, models: MutableModels, transcript: Message[]): Agent {
   return new Agent({
     streamFn: (model, context, options) => models.streamSimple(model, context, options),
-    convertToLlm: (messages) => messages as Message[],
+    convertToLlm: convertAgentMessagesToLlm,
     initialState: {
       systemPrompt: assistant.systemPrompt,
       model: assistant.model,
@@ -117,8 +121,14 @@ export async function completeChatCompletion(
 ): Promise<RunResult> {
   const agent = buildAgent(assistant, models, transcript);
   wireRunControl(agent, runControl);
+  const contextRuntime = applyContextStrategy(agent, assistant, models);
   let finalMessage: AssistantMessage | undefined;
-  let newMessages: Message[] = [];
+  // Accumulated across every `agent_end`, not just the last: a `"compact"` Context strategy
+  // (issue #5) can drive additional `agent.continue()` calls mid-Run, each of which reports
+  // only the messages *that* continuation produced (`ShouldStopAfterTurnContext.newMessages`),
+  // not the full transcript. Persistence needs the full uncompacted trace — compaction only
+  // ever shrinks the Agent's own live working set, never what gets appended to the Transcript.
+  const newMessages: Message[] = [];
   const usages: Usage[] = [];
 
   const unsubscribe = agent.subscribe((event) => {
@@ -126,7 +136,7 @@ export async function completeChatCompletion(
       usages.push(event.message.usage);
     }
     if (event.type === "agent_end") {
-      newMessages = event.messages as Message[];
+      newMessages.push(...(event.messages as Message[]));
       // The run's own generated response is always last: prompt echoes are emitted up front,
       // before the live turn starts, and zero Tools means nothing is appended after it.
       const last = event.messages.at(-1);
@@ -138,6 +148,7 @@ export async function completeChatCompletion(
 
   try {
     await agent.prompt(messages);
+    usages.push(...(await contextRuntime.afterRun()));
   } finally {
     unsubscribe();
     runControl?.onSettled?.();
@@ -166,7 +177,10 @@ export function streamChatCompletion(
   const ctx = newCompletionContext(assistant);
   const encoder = new TextEncoder();
   let closed = false;
-  let newMessages: Message[] = [];
+  // Accumulated across every `agent_end` — see the same note in `completeChatCompletion`: a
+  // `"compact"` Context strategy can drive extra `agent.continue()` calls mid-Run, each
+  // reporting only its own delta.
+  const newMessages: Message[] = [];
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -192,9 +206,10 @@ export function streamChatCompletion(
       // many message_end events so only the freshly generated response reaches the mapper below.
       let echoesRemaining = messages.length;
       let roleSent = false;
+      const contextRuntime = applyContextStrategy(agent, assistant, models, (activity) => sendSse(activityChunk(ctx, activity)));
       const unsubscribe = agent.subscribe((event) => {
         if (event.type === "agent_end") {
-          newMessages = event.messages as Message[];
+          newMessages.push(...(event.messages as Message[]));
         }
         if (event.type === "message_end" && echoesRemaining > 0) {
           echoesRemaining--;
@@ -248,6 +263,27 @@ export function streamChatCompletion(
 
       try {
         await agent.prompt(messages);
+        // Discarded: streaming has no wire concept of a Run-level usage total to fold this
+        // into (a pre-existing gap — see `ContextStrategyRuntime.afterRun`'s doc comment).
+        // Compaction cost is still observable, just per-event via `compaction_end.usage`.
+        await contextRuntime.afterRun();
+      } catch (error) {
+        if (!(error instanceof ContextLimitError)) throw error;
+        // Headers are already sent for a streaming Run — a rejected-by-policy Context strategy
+        // (issue #5) surfaces the same way a genuine provider error does: an SSE error chunk,
+        // not an HTTP-level failure. Known gap, same flavour as the parallel-tool-batch one
+        // documented on `RunControl`: `shouldStopAfterTurn` (and so this catch) only runs after
+        // `message_end`/`turn_end` for the offending turn have already gone out. If that turn
+        // was itself the Run's natural final answer (stopReason "stop", not "toolUse"), its
+        // finish chunk is already on the wire by the time this fires, and the client sees both
+        // a normal finish and this error chunk. The common case — overflow detected mid-loop, on
+        // a toolUse turn — never emits a finish chunk here, so this only doubles up on the rare
+        // turn that is simultaneously final and over budget.
+        if (!roleSent) {
+          emitSse({ type: "start", partial: { role: "assistant" } as AssistantMessage });
+          roleSent = true;
+        }
+        sendSse({ type: "error", envelope: toErrorEnvelope(error).envelope });
       } finally {
         unsubscribe();
         try {

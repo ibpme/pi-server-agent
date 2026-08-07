@@ -17,6 +17,7 @@ function setup() {
     thinkingLevel: "off",
     tools: [],
     toolSafety: { timeoutMs: DEFAULT_TOOL_TIMEOUT_MS, maxOutputBytes: DEFAULT_TOOL_MAX_OUTPUT_BYTES, concurrency: DEFAULT_TOOL_CONCURRENCY },
+    contextStrategy: "error",
   };
   return { faux, models, assistant };
 }

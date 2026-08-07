@@ -73,6 +73,7 @@ async function resolveAssistant(models: MutableModels, name: string, config: Ass
       maxOutputBytes: config.toolMaxOutputBytes ?? DEFAULT_TOOL_MAX_OUTPUT_BYTES,
       concurrency: config.toolConcurrency ?? DEFAULT_TOOL_CONCURRENCY,
     },
+    contextStrategy: config.contextStrategy ?? "error",
   };
 }
 
