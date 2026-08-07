@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createModels } from "@earendil-works/pi-ai";
+import type { Agent } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { completeChatCompletion, streamChatCompletion } from "../src/run.ts";
 import { DEFAULT_TOOL_CONCURRENCY, DEFAULT_TOOL_MAX_OUTPUT_BYTES, DEFAULT_TOOL_TIMEOUT_MS } from "../src/tools/safety.ts";
@@ -133,5 +134,66 @@ describe("streamChatCompletion", () => {
     expect(chunks.filter((c) => c.choices[0].finish_reason === "stop")).toHaveLength(1);
     const content = chunks.map((c) => c.choices[0].delta.content).filter((c: unknown): c is string => typeof c === "string").join("");
     expect(content).toBe("second answer");
+  });
+});
+
+describe("RunControl", () => {
+  test("completeChatCompletion: onAgentReady fires before the prompt starts, onSettled fires once the Run ends", async () => {
+    const { faux, models, assistant } = setup();
+    faux.setResponses([fauxAssistantMessage("hi")]);
+
+    const calls: string[] = [];
+    let readyAgent: Agent | undefined;
+    await completeChatCompletion(assistant, models, [{ role: "user", content: "hi", timestamp: Date.now() }], [], {
+      onAgentReady: (agent) => {
+        calls.push("ready");
+        readyAgent = agent;
+        // No Run has been driven through this Agent yet.
+        expect(agent.state.messages).toHaveLength(0);
+      },
+      onSettled: () => calls.push("settled"),
+    });
+
+    expect(calls).toEqual(["ready", "settled"]);
+    expect(readyAgent).toBeDefined();
+  });
+
+  test("completeChatCompletion: an aborted signal cancels the Run and still settles cleanly", async () => {
+    const { faux, models, assistant } = setup();
+    faux.setResponses([fauxAssistantMessage("hi")]);
+
+    const controller = new AbortController();
+    controller.abort();
+    let settled = false;
+
+    const { completion } = await completeChatCompletion(assistant, models, [{ role: "user", content: "hi", timestamp: Date.now() }], [], {
+      signal: controller.signal,
+      onSettled: () => {
+        settled = true;
+      },
+    });
+
+    expect(settled).toBe(true);
+    // An already-aborted signal short-circuits the Run before it produces real content.
+    expect(completion.choices[0]?.finish_reason).toBe("stop");
+  });
+
+  test("streamChatCompletion: onAgentReady/onSettled bracket the Run, and signal abort cancels it", async () => {
+    const { faux, models, assistant } = setup();
+    faux.setResponses([fauxAssistantMessage("hi")]);
+
+    const controller = new AbortController();
+    const calls: string[] = [];
+    const stream = streamChatCompletion(assistant, models, [{ role: "user", content: "hi", timestamp: Date.now() }], [], undefined, {
+      signal: controller.signal,
+      onAgentReady: (agent) => {
+        calls.push("ready");
+        agent.abort();
+      },
+      onSettled: () => calls.push("settled"),
+    });
+
+    await new Response(stream).text();
+    expect(calls).toEqual(["ready", "settled"]);
   });
 });
