@@ -54,7 +54,7 @@ describe("streamChatCompletion — server-owned tool loop", () => {
     expect(content).toBe("the sum is 5");
 
     // ...but is observable as namespaced Activity.
-    const activity = chunks.map((c) => c.choices[0].delta.pi_activity).filter(Boolean);
+    const activity = chunks.map((c) => c.choices[0].delta.x_activity).filter(Boolean);
     expect(activity.map((a) => a.type)).toEqual(["tool_start", "tool_end"]);
     expect(activity[0]).toMatchObject({ toolCallId: "call-1", toolName: "add", args: { a: 2, b: 3 } });
     expect(activity[1]).toMatchObject({ toolCallId: "call-1", toolName: "add", isError: false });
@@ -86,7 +86,7 @@ describe("streamChatCompletion — server-owned tool loop", () => {
     const stream = streamChatCompletion(assistant, models, [{ role: "user", content: "go", timestamp: Date.now() }]);
     const chunks = await collectChunks(stream);
 
-    const activity = chunks.map((c) => c.choices[0].delta.pi_activity).filter(Boolean);
+    const activity = chunks.map((c) => c.choices[0].delta.x_activity).filter(Boolean);
     const end = activity.find((a) => a.type === "tool_end");
     expect(end).toMatchObject({ isError: true });
 
@@ -117,7 +117,7 @@ describe("streamChatCompletion — server-owned tool loop", () => {
     const stream = streamChatCompletion(assistant, models, [{ role: "user", content: "go", timestamp: Date.now() }]);
     const chunks = await collectChunks(stream);
 
-    const activity = chunks.map((c) => c.choices[0].delta.pi_activity).filter(Boolean);
+    const activity = chunks.map((c) => c.choices[0].delta.x_activity).filter(Boolean);
     const end = activity.find((a) => a.type === "tool_end");
     expect(end).toMatchObject({ isError: true });
 
@@ -145,7 +145,7 @@ describe("streamChatCompletion — server-owned tool loop", () => {
     const stream = streamChatCompletion(assistant, models, [{ role: "user", content: "go", timestamp: Date.now() }]);
     const chunks = await collectChunks(stream);
 
-    const activity = chunks.map((c) => c.choices[0].delta.pi_activity).filter(Boolean);
+    const activity = chunks.map((c) => c.choices[0].delta.x_activity).filter(Boolean);
     const end = activity.find((a) => a.type === "tool_end");
     const resultContent = (end?.result as { content: { type: string; text: string }[] }).content;
     expect(resultContent[0]?.text.length).toBeLessThan(10_000);

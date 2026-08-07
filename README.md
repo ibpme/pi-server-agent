@@ -18,7 +18,7 @@ stored Transcript is authoritative, so only the trailing user turn is appended a
 `messages` is ignored (ADR-0003) — a naive client that resends its whole history needs no
 special handling. Assistants may declare Tools (`AgentTool` objects from
 `@earendil-works/pi-agent-core`); the server drives the tool loop itself, persists the hidden
-tool traffic into the Transcript, and reports tool activity on a namespaced `pi_activity` SSE
+tool traffic into the Transcript, and reports tool activity on a namespaced `x_activity` SSE
 field — callers are never asked to execute anything. A Conversation with an active Run rejects a
 concurrent chat request with `409 run_in_progress`; `POST /v1/conversations/:id/cancel` and
 `.../steer` reach that Run's live Agent instance to end it early or redirect it mid-flight. Each
@@ -123,9 +123,9 @@ await createServer({
 - `"error"` (default): reject the Run with a typed `ContextLimitError` reporting tokens and the
   limit — no hidden LLM calls, no silent memory loss.
 - `"compact"`: summarise older history into the live Transcript using pi's own compaction
-  primitives, keeping the Run alive across the window boundary. Surfaced on the `pi_activity` SSE
+  primitives, keeping the Run alive across the window boundary. Surfaced on the `x_activity` SSE
   field as `compaction_start`/`compaction_end`, and its token cost is folded into a non-streaming
-  Run's aggregated `pi_usage` (streaming has no Run-level usage total to fold into yet — the cost
+  Run's aggregated `x_usage` (streaming has no Run-level usage total to fold into yet — the cost
   is still visible per-event via `compaction_end.usage`).
 - `"truncate"`: drop the oldest whole turns before each LLM call, always keeping the system
   prompt and a recent token budget.

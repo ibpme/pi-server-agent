@@ -34,7 +34,7 @@ describe("completeChatCompletion", () => {
     expect(completion.choices[0]?.message).toEqual({ role: "assistant", content: "hello there" });
     expect(completion.choices[0]?.finish_reason).toBe("stop");
     expect(completion.usage.total_tokens).toBeGreaterThan(0);
-    expect(completion.pi_usage.totalTokens).toBe(completion.usage.total_tokens);
+    expect(completion.x_usage.totalTokens).toBe(completion.usage.total_tokens);
   });
 
   test("honors multi-turn history in the prompt array", async () => {

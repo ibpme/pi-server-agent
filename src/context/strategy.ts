@@ -56,7 +56,7 @@ export interface ContextStrategyRuntime {
    * `agent.continue()` for `"compact"` (looping until the transcript is back under budget); a
    * no-op for `"truncate"`, whose work already happened proactively in `transformContext`.
    * Returns Usage from any LLM calls the strategy itself made (e.g. summarisation). Only
-   * `completeChatCompletion` folds this into the Run's aggregated `pi_usage` today —
+   * `completeChatCompletion` folds this into the Run's aggregated `x_usage` today —
    * `streamChatCompletion` has no wire concept of a Run-level usage total at all yet (a
    * pre-existing gap, not introduced by Context strategies), so a streaming caller only sees
    * compaction cost via `compaction_end`'s own `usage` field on the Activity channel.
