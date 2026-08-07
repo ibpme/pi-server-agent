@@ -42,9 +42,9 @@ function resolveContentText(content: OpenAIChatMessage["content"]): string {
 }
 
 /**
- * Converts a caller's OpenAI `messages` array into pi Messages. Ephemeral requests honour
- * this array verbatim (ADR: the Transcript is server-owned and only applies to persisted
- * Conversations, not to this milestone's ephemeral-only requests).
+ * Converts a caller's OpenAI `messages` array into pi Messages. Ephemeral requests (no
+ * `conversation_id`) honour this array verbatim; persisted Conversations convert only the
+ * trailing user turn and ignore the rest (ADR-0003: the Transcript is authoritative).
  *
  * System messages are dropped: Policy always owns the system prompt, never the caller.
  */

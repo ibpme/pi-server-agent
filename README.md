@@ -2,29 +2,39 @@
 
 An OpenAI-compatible HTTP chat server that runs configurable, non-coding assistants with
 server-owned tools. It exposes a stateless-looking wire protocol (`POST /v1/chat/completions`,
-`GET /v1/models`) over a server-owned agent runtime built on `@earendil-works/pi-agent-core` and
-`@earendil-works/pi-ai`.
+`GET /v1/models`, `GET`/`DELETE /v1/conversations/:id`) over a server-owned agent runtime built
+on `@earendil-works/pi-agent-core` and `@earendil-works/pi-ai`.
 
 The OpenAI `model` field does not select an LLM — it selects a server-defined **Assistant**
 (system prompt + model + tools), so callers can never pick a model, raise a thinking level, or
 reach a tool the Assistant doesn't own. See `CONTEXT.md` for the full domain vocabulary and
 `docs/adr/` for the design decisions behind this.
 
-**Status**: M2 — ephemeral chat with server-owned Tools. Every request must carry its full
-`messages` array; there is no `conversation_id` / persisted history yet. Assistants may declare
+**Status**: M3 — persisted Conversations. A request with no `conversation_id` is Ephemeral: its
+`messages` array is honoured verbatim and nothing is persisted (M2 behaviour, unchanged). A
+request with `conversation_id` addresses a persisted Conversation scoped to the caller's
+Principal (resolved from `Authorization: Bearer`): the stored Transcript is authoritative, so
+only the trailing user turn is appended and the rest of `messages` is ignored (ADR-0003) — a
+naive client that resends its whole history needs no special handling. Assistants may declare
 Tools (`AgentTool` objects from `@earendil-works/pi-agent-core`); the server drives the tool
-loop itself and reports tool activity on a namespaced `pi_activity` SSE field — callers are
-never asked to execute anything.
+loop itself, persists the hidden tool traffic into the Transcript, and reports tool activity on
+a namespaced `pi_activity` SSE field — callers are never asked to execute anything.
 
 ## Project structure
 
 ```
 src/
   index.ts              Library entry point (createServer, types)
-  types.ts              AssistantConfig / CreateServerOptions / ResolvedAssistant
+  types.ts              AssistantConfig / CreateServerOptions / ResolvedAssistant / Principal
   boot.ts               Resolves the Assistant roster against pi-ai's model catalogue
-  server.ts             Bun.serve routes: /v1/models, /v1/chat/completions
+  server.ts             Bun.serve routes: /v1/models, /v1/chat/completions, /v1/conversations/:id
   run.ts                Drives an Agent run to completion or as an SSE stream
+  auth/
+    principal.ts          Authenticator type + staticKeyAuthenticator (env-var key list, default)
+  conversations/
+    store.ts               ConversationStore port (load / append / delete)
+    memory-store.ts         In-memory implementation — tests, ephemeral deployments
+    sqlite-store.ts         bun:sqlite implementation — zero extra dependency, durable
   tools/
     safety.ts            Per-tool timeout, output size cap, and concurrency cap
     add.ts                Example Tool (documentation and tests only, not a default capability)
@@ -104,6 +114,41 @@ curl http://localhost:3000/v1/chat/completions \
 ```
 
 `GET /v1/models` lists the configured Assistant roster (not the underlying LLM catalogue).
+
+### Persisted Conversations
+
+Add `conversation_id` to a request to address a persisted Conversation instead of an Ephemeral
+one. This requires a Principal, resolved from `Authorization: Bearer` — by default via a static
+key list read from `PI_SERVER_AGENT_API_KEYS` (comma-separated `principalId:key` pairs; a bare
+key with no `:` is its own Principal id):
+
+```bash
+export PI_SERVER_AGENT_API_KEYS="alice:sk-alice-secret"
+
+curl http://localhost:3000/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -H 'authorization: Bearer sk-alice-secret' \
+  -d '{"model": "research-assistant", "conversation_id": "conv-1", "messages": [{"role": "user", "content": "hi"}]}'
+```
+
+Subsequent requests only need their trailing user turn — the server appends it to the stored
+Transcript and ignores whatever prefix the client sends (ADR-0003), so a naive client that
+resends its whole history each time needs no special handling. `GET`/`DELETE
+/v1/conversations/:id` read or remove a Conversation for the resolved Principal.
+
+Conversations default to an in-memory `ConversationStore` (lost on restart). Pass a
+`bun:sqlite`-backed one for durability, or a custom `authenticate` for anything beyond a static
+key list — a database, an upstream auth service, JWTs:
+
+```ts
+import { Database } from "bun:sqlite";
+import { createSqliteConversationStore } from "./src/conversations/sqlite-store.ts";
+
+await createServer({
+  assistants: { /* ... */ },
+  conversationStore: createSqliteConversationStore(new Database("conversations.sqlite")),
+});
+```
 
 ## Development
 

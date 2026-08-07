@@ -25,7 +25,7 @@ describe("completeChatCompletion", () => {
     const { faux, models, assistant } = setup();
     faux.setResponses([fauxAssistantMessage("hello there")]);
 
-    const completion = await completeChatCompletion(assistant, models, [{ role: "user", content: "hi", timestamp: Date.now() }]);
+    const { completion } = await completeChatCompletion(assistant, models, [{ role: "user", content: "hi", timestamp: Date.now() }]);
 
     expect(completion.object).toBe("chat.completion");
     expect(completion.model).toBe("research-assistant");
@@ -39,7 +39,7 @@ describe("completeChatCompletion", () => {
     const { faux, models, assistant } = setup();
     faux.setResponses([fauxAssistantMessage("second answer")]);
 
-    const completion = await completeChatCompletion(assistant, models, [
+    const { completion } = await completeChatCompletion(assistant, models, [
       { role: "user", content: "first question", timestamp: Date.now() },
       {
         role: "assistant",

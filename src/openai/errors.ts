@@ -8,6 +8,24 @@ export class AssistantNotFoundError extends Error {
   }
 }
 
+/** Thrown when a request addresses a Conversation (`conversation_id`) but its Principal cannot
+ * be resolved from the `Authorization` header. Never thrown for Ephemeral requests. */
+export class UnauthorizedError extends Error {
+  override readonly name = "UnauthorizedError";
+  constructor() {
+    super("A valid Authorization: Bearer credential is required to use a conversation_id");
+  }
+}
+
+/** Thrown when `GET`/`DELETE /v1/conversations/:id` addresses a Conversation that does not
+ * exist for the resolved Principal. */
+export class ConversationNotFoundError extends Error {
+  override readonly name = "ConversationNotFoundError";
+  constructor(conversationId: string) {
+    super(`No Conversation "${conversationId}" for this Principal`);
+  }
+}
+
 export interface OpenAIErrorEnvelope {
   error: {
     message: string;
@@ -35,6 +53,18 @@ export function toErrorResponse(error: unknown): Response {
     return jsonResponse(
       { error: { message: error.message, type: "invalid_request_error", code: null } } satisfies OpenAIErrorEnvelope,
       400,
+    );
+  }
+  if (error instanceof UnauthorizedError) {
+    return jsonResponse(
+      { error: { message: error.message, type: "invalid_request_error", code: "unauthorized" } } satisfies OpenAIErrorEnvelope,
+      401,
+    );
+  }
+  if (error instanceof ConversationNotFoundError) {
+    return jsonResponse(
+      { error: { message: error.message, type: "invalid_request_error", code: "conversation_not_found" } } satisfies OpenAIErrorEnvelope,
+      404,
     );
   }
 
