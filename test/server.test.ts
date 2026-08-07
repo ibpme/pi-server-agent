@@ -268,7 +268,7 @@ describe("Conversations (conversation_id)", () => {
 
     // The model saw the real stored history (first Q&A) plus only the trailing user turn — never
     // the client's replayed "prefix should be ignored" / "so should this" messages.
-    expect(secondCallMessages).toHaveLength(4);
+    expect(secondCallMessages).toHaveLength(3);
     expect(secondCallMessages[0]).toMatchObject({ role: "user", content: "first question" });
     expect(secondCallMessages[2]).toMatchObject({ role: "user", content: "second question" });
   });

@@ -10,7 +10,7 @@ The OpenAI `model` field does not select an LLM — it selects a server-defined 
 reach a tool the Assistant doesn't own. See `CONTEXT.md` for the full domain vocabulary and
 `docs/adr/` for the design decisions behind this.
 
-**Status**: M4 — Run lifecycle: Cancellation, Steering, single-Run enforcement. A request with no
+**Status**: M5 — Context strategies: reject, compact, truncate. A request with no
 `conversation_id` is Ephemeral: its `messages` array is honoured verbatim and nothing is
 persisted (M2 behaviour, unchanged). A request with `conversation_id` addresses a persisted
 Conversation scoped to the caller's Principal (resolved from `Authorization: Bearer`): the
@@ -21,7 +21,9 @@ special handling. Assistants may declare Tools (`AgentTool` objects from
 tool traffic into the Transcript, and reports tool activity on a namespaced `pi_activity` SSE
 field — callers are never asked to execute anything. A Conversation with an active Run rejects a
 concurrent chat request with `409 run_in_progress`; `POST /v1/conversations/:id/cancel` and
-`.../steer` reach that Run's live Agent instance to end it early or redirect it mid-flight.
+`.../steer` reach that Run's live Agent instance to end it early or redirect it mid-flight. Each
+Assistant also declares a `contextStrategy` for running out of context window — reject the Run
+(the default), summarise older history, or drop oldest turns — never chosen by a caller.
 
 ## Project structure
 
@@ -33,6 +35,8 @@ src/
   server.ts             Bun.serve routes: /v1/models, /v1/chat/completions, /v1/conversations/:id (+ /cancel, /steer)
   run.ts                Drives an Agent run to completion or as an SSE stream
   run-registry.ts       Live-run registry backing single-Run enforcement, Cancellation, Steering
+  context/
+    strategy.ts           Context strategy: reject, compact (pi's compaction primitives), truncate
   auth/
     principal.ts          Authenticator type + staticKeyAuthenticator (env-var key list, default)
   conversations/
@@ -100,6 +104,31 @@ await createServer({
   },
 });
 ```
+
+An Assistant can also declare how it responds to running out of context window
+(`contextStrategy`, default `"error"`):
+
+```ts
+await createServer({
+  assistants: {
+    "research-assistant": {
+      systemPrompt: "You are a helpful research assistant.",
+      model: "anthropic/claude-sonnet-4-5",
+      contextStrategy: "compact", // "error" (default) | "compact" | "truncate"
+    },
+  },
+});
+```
+
+- `"error"` (default): reject the Run with a typed `ContextLimitError` reporting tokens and the
+  limit — no hidden LLM calls, no silent memory loss.
+- `"compact"`: summarise older history into the live Transcript using pi's own compaction
+  primitives, keeping the Run alive across the window boundary. Surfaced on the `pi_activity` SSE
+  field as `compaction_start`/`compaction_end`, and its token cost is folded into a non-streaming
+  Run's aggregated `pi_usage` (streaming has no Run-level usage total to fold into yet — the cost
+  is still visible per-event via `compaction_end.usage`).
+- `"truncate"`: drop the oldest whole turns before each LLM call, always keeping the system
+  prompt and a recent token budget.
 
 Set the credential env var expected by whichever provider(s) your Assistants reference (e.g.
 `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) — `boot()` fails fast with an actionable error if a

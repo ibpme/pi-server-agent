@@ -2,6 +2,18 @@ import type { Api, Model, Provider } from "@earendil-works/pi-ai";
 import type { AgentTool, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ConversationStore } from "./conversations/store.ts";
 
+/**
+ * An Assistant's declared response to running out of context window (CONTEXT.md: Context
+ * strategy). Part of Policy, never chosen by a caller.
+ * - `"error"`: reject the Run with a typed `ContextLimitError`. No hidden LLM calls, no silent
+ *   memory loss. The default.
+ * - `"compact"`: summarise older history into the Transcript via pi's compaction primitives,
+ *   keeping the Run alive across the window boundary.
+ * - `"truncate"`: drop oldest whole turns before each LLM call, always retaining the system
+ *   prompt and a recent token budget.
+ */
+export type ContextStrategy = "error" | "compact" | "truncate";
+
 /** Policy for a single Assistant: system prompt, Model reference, thinking level, and Tools. */
 export interface AssistantConfig {
   /** Server-owned system prompt. Never supplied or overridden by a caller. */
@@ -21,6 +33,8 @@ export interface AssistantConfig {
   toolMaxOutputBytes?: number;
   /** Max tool calls from one assistant message allowed to execute concurrently. Default 4. */
   toolConcurrency?: number;
+  /** Default "error" — the zero-magic path; summarisation and truncation are opt-in. */
+  contextStrategy?: ContextStrategy;
 }
 
 /** Assistant roster, keyed by the name callers select via the OpenAI `model` field. */
@@ -76,4 +90,5 @@ export interface ResolvedAssistant {
   thinkingLevel: ThinkingLevel;
   tools: AgentTool[];
   toolSafety: ToolSafetyOptions;
+  contextStrategy: ContextStrategy;
 }

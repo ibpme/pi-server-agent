@@ -45,6 +45,19 @@ export class RunNotFoundError extends Error {
   }
 }
 
+/** Thrown when a Run's context strategy (CONTEXT.md: Context strategy) is `"error"` (the
+ * default) and the Transcript exceeds the Model's context window. Reports the tokens estimated
+ * at the point of rejection and the Model's context window, so the caller can act on it. */
+export class ContextLimitError extends Error {
+  override readonly name = "ContextLimitError";
+  constructor(
+    readonly tokens: number,
+    readonly limit: number,
+  ) {
+    super(`Context window exceeded: ~${tokens} tokens over the ${limit}-token limit for this Assistant's model`);
+  }
+}
+
 export interface OpenAIErrorEnvelope {
   error: {
     message: string;
@@ -60,48 +73,42 @@ function jsonResponse(body: unknown, status: number): Response {
   });
 }
 
-/** Builds the OpenAI-shaped `{ error: { message, type, code } }` response for a request failure. */
-export function toErrorResponse(error: unknown): Response {
+/**
+ * Builds the OpenAI-shaped error envelope and status for a request failure. Exposed separately
+ * from `toErrorResponse` so `streamChatCompletion` can send the same envelope as an SSE `data:`
+ * line instead of an HTTP response — a `ContextLimitError` (issue #5) can surface mid-stream,
+ * after headers are already sent.
+ */
+export function toErrorEnvelope(error: unknown): { envelope: OpenAIErrorEnvelope; status: number } {
   if (error instanceof AssistantNotFoundError) {
-    return jsonResponse(
-      { error: { message: error.message, type: "invalid_request_error", code: "model_not_found" } } satisfies OpenAIErrorEnvelope,
-      404,
-    );
+    return { envelope: { error: { message: error.message, type: "invalid_request_error", code: "model_not_found" } }, status: 404 };
   }
   if (error instanceof InvalidRequestError) {
-    return jsonResponse(
-      { error: { message: error.message, type: "invalid_request_error", code: null } } satisfies OpenAIErrorEnvelope,
-      400,
-    );
+    return { envelope: { error: { message: error.message, type: "invalid_request_error", code: null } }, status: 400 };
   }
   if (error instanceof UnauthorizedError) {
-    return jsonResponse(
-      { error: { message: error.message, type: "invalid_request_error", code: "unauthorized" } } satisfies OpenAIErrorEnvelope,
-      401,
-    );
+    return { envelope: { error: { message: error.message, type: "invalid_request_error", code: "unauthorized" } }, status: 401 };
   }
   if (error instanceof ConversationNotFoundError) {
-    return jsonResponse(
-      { error: { message: error.message, type: "invalid_request_error", code: "conversation_not_found" } } satisfies OpenAIErrorEnvelope,
-      404,
-    );
+    return { envelope: { error: { message: error.message, type: "invalid_request_error", code: "conversation_not_found" } }, status: 404 };
   }
   if (error instanceof RunInProgressError) {
-    return jsonResponse(
-      { error: { message: error.message, type: "invalid_request_error", code: "run_in_progress" } } satisfies OpenAIErrorEnvelope,
-      409,
-    );
+    return { envelope: { error: { message: error.message, type: "invalid_request_error", code: "run_in_progress" } }, status: 409 };
   }
   if (error instanceof RunNotFoundError) {
-    return jsonResponse(
-      { error: { message: error.message, type: "invalid_request_error", code: "run_not_found" } } satisfies OpenAIErrorEnvelope,
-      404,
-    );
+    return { envelope: { error: { message: error.message, type: "invalid_request_error", code: "run_not_found" } }, status: 404 };
+  }
+  // OpenAI itself uses this exact code for a Run rejected over context length.
+  if (error instanceof ContextLimitError) {
+    return { envelope: { error: { message: error.message, type: "invalid_request_error", code: "context_length_exceeded" } }, status: 400 };
   }
 
   console.error("Unhandled error while serving a request:", error);
-  return jsonResponse(
-    { error: { message: "Internal server error", type: "api_error", code: null } } satisfies OpenAIErrorEnvelope,
-    500,
-  );
+  return { envelope: { error: { message: "Internal server error", type: "api_error", code: null } }, status: 500 };
+}
+
+/** Builds the OpenAI-shaped `{ error: { message, type, code } }` response for a request failure. */
+export function toErrorResponse(error: unknown): Response {
+  const { envelope, status } = toErrorEnvelope(error);
+  return jsonResponse(envelope, status);
 }
