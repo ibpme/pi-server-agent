@@ -58,7 +58,7 @@ function toOpenAIUsage(usage: Usage) {
 
 /**
  * Runtime bookkeeping for a server-executed Tool call — the Activity channel (CONTEXT.md).
- * Carried on `delta.pi_activity`, namespaced and never mixed into `delta.content`: hidden tool
+ * Carried on `delta.x_activity`, namespaced and never mixed into `delta.content`: hidden tool
  * traffic is observable but is not assistant output.
  */
 interface ToolActivityBase {
@@ -91,7 +91,7 @@ export interface ChatCompletionChunk {
   choices: [
     {
       index: 0;
-      delta: { role?: "assistant"; content?: string; reasoning_content?: string; pi_activity?: Activity };
+      delta: { role?: "assistant"; content?: string; reasoning_content?: string; x_activity?: Activity };
       finish_reason: OpenAIFinishReason | null;
     },
   ];
@@ -112,9 +112,9 @@ function chunk(ctx: CompletionContext, delta: ChatCompletionChunk["choices"][0][
   };
 }
 
-/** Wraps one Activity update (tool or compaction) as an SSE chunk carrying only `pi_activity`. */
+/** Wraps one Activity update (tool or compaction) as an SSE chunk carrying only `x_activity`. */
 export function activityChunk(ctx: CompletionContext, activity: Activity): SseEvent {
-  return chunk(ctx, { pi_activity: activity });
+  return chunk(ctx, { x_activity: activity });
 }
 
 /**
@@ -176,7 +176,7 @@ export interface ChatCompletion {
   ];
   usage: ReturnType<typeof toOpenAIUsage>;
   /** Namespaced breakdown alongside the OpenAI-shaped `usage` — never mixed into it. */
-  pi_usage: Usage;
+  x_usage: Usage;
 }
 
 /** Builds the non-streaming (`stream: false`) response body for a completed Run. */
@@ -195,7 +195,7 @@ export function toChatCompletion(message: AssistantMessage, ctx: CompletionConte
       },
     ],
     usage: toOpenAIUsage(usage),
-    pi_usage: usage,
+    x_usage: usage,
   };
 }
 

@@ -108,7 +108,7 @@ describe("Context strategy — \"compact\"", () => {
       .join("");
     expect(content).toBe("the sum is 5");
 
-    const activity = chunks.map((c) => c.choices[0]?.delta.pi_activity).filter(Boolean);
+    const activity = chunks.map((c) => c.choices[0]?.delta.x_activity).filter(Boolean);
     expect(activity.some((a) => a.type === "compaction_start")).toBe(true);
     const compactionEnd = activity.find((a) => a.type === "compaction_end");
     expect(compactionEnd).toBeDefined();
@@ -127,7 +127,7 @@ describe("Context strategy — \"compact\"", () => {
     expect(persisted.map((m) => m.role)).toEqual(["user", "assistant", "toolResult", "assistant"]);
   });
 
-  test("completeChatCompletion folds compaction usage into the Run's aggregated pi_usage", async () => {
+  test("completeChatCompletion folds compaction usage into the Run's aggregated x_usage", async () => {
     const { faux, models, assistant } = setup({ contextStrategy: "compact", contextWindow: TINY_CONTEXT_WINDOW, tools: [addTool] });
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall("add", { a: 2, b: 3 }, { id: "call-1" })], { stopReason: "toolUse" }),
@@ -143,7 +143,7 @@ describe("Context strategy — \"compact\"", () => {
     // Three LLM calls happened: the toolUse turn, pi's own summarisation call, and the final
     // turn — proof compaction actually ran, not just that the Run produced normal turn usage.
     expect(faux.state.callCount).toBe(3);
-    expect(completion.pi_usage.totalTokens).toBeGreaterThan(0);
+    expect(completion.x_usage.totalTokens).toBeGreaterThan(0);
     expect(newMessages.map((m) => m.role)).toEqual(["user", "assistant", "toolResult", "assistant"]);
   });
 });

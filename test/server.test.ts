@@ -112,7 +112,7 @@ describe("POST /v1/chat/completions", () => {
     expect(body.choices[0].message).toEqual({ role: "assistant", content: "Hello! How can I help?" });
     expect(body.choices[0].finish_reason).toBe("stop");
     expect(body.usage.total_tokens).toBeGreaterThan(0);
-    expect(body.pi_usage).toBeDefined();
+    expect(body.x_usage).toBeDefined();
   });
 
   test("streaming: emits SSE chunks through the real HTTP handler and ends with [DONE]", async () => {

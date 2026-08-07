@@ -121,7 +121,7 @@ describe("sumUsage", () => {
 });
 
 describe("toChatCompletion", () => {
-  test("builds a non-streaming completion with OpenAI usage plus namespaced pi_usage", () => {
+  test("builds a non-streaming completion with OpenAI usage plus namespaced x_usage", () => {
     const message = partial({
       content: [{ type: "text", text: "hello there" }],
       stopReason: "stop",
@@ -133,7 +133,7 @@ describe("toChatCompletion", () => {
     expect(completion.choices[0]?.message).toEqual({ role: "assistant", content: "hello there" });
     expect(completion.choices[0]?.finish_reason).toBe("stop");
     expect(completion.usage).toEqual({ prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 });
-    expect(completion.pi_usage.totalTokens).toBe(15);
+    expect(completion.x_usage.totalTokens).toBe(15);
   });
 
   test("includes reasoning_content when the message has thinking blocks", () => {
