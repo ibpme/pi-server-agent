@@ -297,5 +297,7 @@ the server without real credentials or network calls.
 
 - `CONTEXT.md` — domain glossary (Assistant, Policy, Conversation, Run, ...)
 - `docs/adr/` — accepted architecture decisions
+- `docs/tool-call-progress-ui.md` — client-side guide to both tool channels: `x_activity`
+  progress for server-executed Tools, `tool_calls` hand-off for client-executed ones
 - `docs/agents/issue-tracker.md` — where issues are tracked (GitHub Issues via `gh`)
 - `docs/agents/domain.md` — conventions for maintaining the domain docs
