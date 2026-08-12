@@ -37,3 +37,9 @@ every unresolved tool call.
 Any future code path that writes to the Transcript must uphold the validity rule. The synthetic
 cancelled result is visible to the model on the next turn — intended, as it is what makes an
 interruption legible.
+
+**Note (ADR-0006):** "Tools execute server-side" above is the default, not an absolute —
+ADR-0006 (proposed) carves out an opt-in exception for client-executed Tools, where a Run may
+legitimately persist an assistant `toolUse` message with no matching result yet, awaiting a
+follow-up request. That is a deliberate, tracked-pending gap, not the Cancellation gap this ADR
+closes.

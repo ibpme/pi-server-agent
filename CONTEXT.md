@@ -28,8 +28,15 @@ _Avoid_: Model name, model config, LLM string
 **Tool**:
 A capability an Assistant may invoke, owned by that Assistant rather than by the server.
 Two Assistants share a Tool by referencing the same value; there is no central registry and
-no name-based grant.
+no name-based grant. Executes server-side unless declared a Client-executed Tool.
 _Avoid_: Function, capability, plugin, skill
+
+**Client-executed Tool**:
+A Tool whose schema is server-owned like any other, but whose execution belongs to the caller —
+prompting the user, reading local device state. The Run stops on such a call and hands it to the
+caller as a real OpenAI `tool_calls` response; the caller answers on a follow-up request against
+the same Conversation. Declared with `toClientTool`, never introduced by a caller (ADR-0006).
+_Avoid_: Client tool, remote tool, passthrough tool, function calling
 
 ### Conversation state
 
@@ -59,7 +66,8 @@ _Avoid_: User, tenant, client, account
 **Run**:
 One caller request driven to a stopping point, spanning however many LLM calls and tool
 batches that takes. The unit that can be cancelled, and the only time an agent instance
-exists in memory.
+exists in memory. A Client-executed Tool call is one such stopping point: the Run ends there and
+a later request resumes the Conversation from the caller's result.
 _Avoid_: Turn, request, job, invocation
 
 **Cancellation**:

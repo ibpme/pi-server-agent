@@ -1,4 +1,4 @@
-import type { AssistantMessage, AssistantMessageEvent, StopReason, Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, AssistantMessageEvent, StopReason, ToolCall, Usage } from "@earendil-works/pi-ai";
 import type { OpenAIErrorEnvelope } from "./errors.ts";
 
 export interface CompletionContext {
@@ -9,6 +9,22 @@ export interface CompletionContext {
 }
 
 type OpenAIFinishReason = "stop" | "length" | "tool_calls";
+
+/**
+ * A pending client-executed Tool call on the wire (ADR-0006), in OpenAI's own `tool_calls`
+ * shape. Only ever emitted for a Tool the Assistant's Policy declared client-executed —
+ * server-executed tool traffic stays hidden behind the Activity channel.
+ */
+export interface OpenAIToolCall {
+  id: string;
+  type: "function";
+  /** `arguments` is a JSON *string*, per OpenAI — not an object. */
+  function: { name: string; arguments: string };
+}
+
+export function toOpenAIToolCalls(calls: readonly ToolCall[]): OpenAIToolCall[] {
+  return calls.map((call) => ({ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments) } }));
+}
 
 /** `deferred` and terminal failure reasons have no OpenAI equivalent; both surface as "stop". */
 export function mapFinishReason(stopReason: StopReason): OpenAIFinishReason {
@@ -91,7 +107,13 @@ export interface ChatCompletionChunk {
   choices: [
     {
       index: 0;
-      delta: { role?: "assistant"; content?: string; reasoning_content?: string; x_activity?: Activity };
+      delta: {
+        role?: "assistant";
+        content?: string;
+        reasoning_content?: string;
+        tool_calls?: (OpenAIToolCall & { index: number })[];
+        x_activity?: Activity;
+      };
       finish_reason: OpenAIFinishReason | null;
     },
   ];
@@ -115,6 +137,20 @@ function chunk(ctx: CompletionContext, delta: ChatCompletionChunk["choices"][0][
 /** Wraps one Activity update (tool or compaction) as an SSE chunk carrying only `x_activity`. */
 export function activityChunk(ctx: CompletionContext, activity: Activity): SseEvent {
   return chunk(ctx, { x_activity: activity });
+}
+
+/**
+ * The one chunk that hands pending client-executed Tool calls to the caller (ADR-0006). Emitted
+ * only after the Run has fully settled, so every server-executed tool's Activity for the same
+ * batch is already on the wire ahead of it and `finishChunk` still lands last.
+ */
+export function toolCallsChunk(ctx: CompletionContext, calls: readonly ToolCall[]): SseEvent {
+  return chunk(ctx, { tool_calls: toOpenAIToolCalls(calls).map((call, index) => ({ index, ...call })) });
+}
+
+/** A terminal chunk carrying `finish_reason` and nothing else. */
+export function finishChunk(ctx: CompletionContext, reason: OpenAIFinishReason): SseEvent {
+  return chunk(ctx, {}, reason);
 }
 
 /**
@@ -170,7 +206,7 @@ export interface ChatCompletion {
   choices: [
     {
       index: 0;
-      message: { role: "assistant"; content: string; reasoning_content?: string };
+      message: { role: "assistant"; content: string; reasoning_content?: string; tool_calls?: OpenAIToolCall[] };
       finish_reason: OpenAIFinishReason;
     },
   ];
@@ -179,8 +215,18 @@ export interface ChatCompletion {
   x_usage: Usage;
 }
 
-/** Builds the non-streaming (`stream: false`) response body for a completed Run. */
-export function toChatCompletion(message: AssistantMessage, ctx: CompletionContext, usage: Usage = message.usage): ChatCompletion {
+/**
+ * Builds the non-streaming (`stream: false`) response body for a completed Run. `pendingCalls`
+ * is non-empty only when the Run stopped for client-executed Tool calls (ADR-0006): they surface
+ * as a real OpenAI `tool_calls` array, and `message.stopReason` is `"toolUse"` there, so
+ * `mapFinishReason` already reports `finish_reason: "tool_calls"` alongside them.
+ */
+export function toChatCompletion(
+  message: AssistantMessage,
+  ctx: CompletionContext,
+  usage: Usage = message.usage,
+  pendingCalls: readonly ToolCall[] = [],
+): ChatCompletion {
   const reasoning = reasoningText(message);
   return {
     id: ctx.id,
@@ -190,7 +236,12 @@ export function toChatCompletion(message: AssistantMessage, ctx: CompletionConte
     choices: [
       {
         index: 0,
-        message: { role: "assistant", content: contentText(message), ...(reasoning !== undefined ? { reasoning_content: reasoning } : {}) },
+        message: {
+          role: "assistant",
+          content: contentText(message),
+          ...(reasoning !== undefined ? { reasoning_content: reasoning } : {}),
+          ...(pendingCalls.length > 0 ? { tool_calls: toOpenAIToolCalls(pendingCalls) } : {}),
+        },
         finish_reason: mapFinishReason(message.stopReason),
       },
     ],

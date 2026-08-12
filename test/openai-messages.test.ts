@@ -49,7 +49,7 @@ describe("toAgentMessages", () => {
     expect(message).toMatchObject({ content: "part one\npart two" });
   });
 
-  test("rejects tool messages — zero Tools ship in this milestone", () => {
+  test("rejects tool messages — they resolve against a Conversation's pending calls, not here", () => {
     const input: OpenAIChatMessage[] = [{ role: "tool", content: "result", tool_call_id: "abc" }];
     expect(() => toAgentMessages(input)).toThrow(InvalidRequestError);
   });

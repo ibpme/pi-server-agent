@@ -10,7 +10,7 @@ The OpenAI `model` field does not select an LLM — it selects a server-defined 
 reach a tool the Assistant doesn't own. See `CONTEXT.md` for the full domain vocabulary and
 `docs/adr/` for the design decisions behind this.
 
-**Status**: M5 — Context strategies: reject, compact, truncate. A request with no
+**Status**: M6 — Client-executed Tools. A request with no
 `conversation_id` is Ephemeral: its `messages` array is honoured verbatim and nothing is
 persisted (M2 behaviour, unchanged). A request with `conversation_id` addresses a persisted
 Conversation scoped to the caller's Principal (resolved from `Authorization: Bearer`): the
@@ -19,11 +19,14 @@ stored Transcript is authoritative, so only the trailing user turn is appended a
 special handling. Assistants may declare Tools (`AgentTool` objects from
 `@earendil-works/pi-agent-core`); the server drives the tool loop itself, persists the hidden
 tool traffic into the Transcript, and reports tool activity on a namespaced `x_activity` SSE
-field — callers are never asked to execute anything. A Conversation with an active Run rejects a
-concurrent chat request with `409 run_in_progress`; `POST /v1/conversations/:id/cancel` and
-`.../steer` reach that Run's live Agent instance to end it early or redirect it mid-flight. Each
-Assistant also declares a `contextStrategy` for running out of context window — reject the Run
-(the default), summarise older history, or drop oldest turns — never chosen by a caller.
+field. An Assistant may also declare **client-executed** Tools with `toClientTool` — the schema
+stays server-owned, but the Run stops on such a call and hands it to the caller as a real
+`finish_reason: "tool_calls"` response, which the caller answers with a `role: "tool"` message on
+the same `conversation_id` (ADR-0006). A Conversation with an active Run rejects a concurrent
+chat request with `409 run_in_progress`; `POST /v1/conversations/:id/cancel` and `.../steer`
+reach that Run's live Agent instance to end it early or redirect it mid-flight. Each Assistant
+also declares a `contextStrategy` for running out of context window — reject the Run (the
+default), summarise older history, or drop oldest turns — never chosen by a caller.
 
 ## Project structure
 
@@ -45,7 +48,9 @@ src/
     sqlite-store.ts         bun:sqlite implementation — zero extra dependency, durable
   tools/
     safety.ts            Per-tool timeout, output size cap, and concurrency cap
-    add.ts                Example Tool (documentation and tests only, not a default capability)
+    client.ts             toClientTool + the pending-call bookkeeping behind client-executed Tools
+    add.ts                Example server-executed Tool (documentation and tests only)
+    ask-question.ts       Example client-executed Tool (documentation and tests only)
   openai/
     messages.ts          OpenAI request messages -> pi-ai Messages
     completions.ts        pi-ai AssistantMessage -> OpenAI ChatCompletion / chunks / Activity
@@ -213,6 +218,70 @@ The effect lands on the SSE stream held by whoever's connection started the Run,
 of `/steer` — a disconnect aborts, so a live Run always has exactly one connected streamer. Both
 endpoints only reach a Run in the process that's driving it (single-process reach); a multi-node
 deployment needs sticky routing by `conversation_id` for them to work.
+
+### Client-executed Tools
+
+Some capabilities can only happen on the caller's side — asking the user a question, reading
+local device state. `toClientTool` declares one: the Assistant's Policy still owns the name, the
+description and the TypeBox schema, and the caller still cannot introduce a Tool (nothing reads a
+`tools` field off the request body). Only the *execution* moves.
+
+```ts
+import { askQuestionTool, createServer, toClientTool } from "./src/index.ts";
+
+await createServer({
+  assistants: {
+    "research-assistant": {
+      systemPrompt: "You are a helpful research assistant.",
+      model: "anthropic/claude-sonnet-4-5",
+      tools: [askQuestionTool], // may sit alongside server-executed Tools
+    },
+  },
+});
+```
+
+When the model calls one, the Run stops and the response is a real OpenAI tool call — the only
+case where a caller sees `finish_reason: "tool_calls"`:
+
+```json
+{
+  "choices": [{
+    "index": 0,
+    "message": {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [{
+        "id": "call-1",
+        "type": "function",
+        "function": { "name": "ask_question", "arguments": "{\"question\":\"Which framing?\",\"options\":[\"Cost\",\"Speed\"]}" }
+      }]
+    },
+    "finish_reason": "tool_calls"
+  }]
+}
+```
+
+Streaming carries the same thing as a `delta.tool_calls` chunk followed by the `finish_reason`
+chunk. The client renders whatever UI it likes — the server sends question text and an option
+list, never markup — and answers on the same `conversation_id`:
+
+```bash
+curl http://localhost:3000/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -H 'authorization: Bearer sk-alice-secret' \
+  -d '{"model": "research-assistant", "conversation_id": "conv-1",
+       "messages": [{"role": "tool", "tool_call_id": "call-1", "content": "Cost"}]}'
+```
+
+`content` becomes what the model sees, so send the chosen option's literal string rather than an
+index. Add `"x_is_error": true` to report a client-side failure or a dismissal — the model then
+sees a normal declined tool result and can re-ask or move on. A `tool_call_id` the server never
+issued is rejected with `400`; that check, not the ignored `tools` request field, is what stops a
+caller forging a result.
+
+Nothing expires. A caller that walks away and sends an ordinary user turn instead gets synthetic
+error results written for the open calls first (the same idiom as Cancellation, ADR-0003), so the
+Conversation stays a valid provider context and simply carries on.
 
 ## Development
 
