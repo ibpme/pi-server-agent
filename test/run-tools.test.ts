@@ -59,8 +59,10 @@ describe("streamChatCompletion — server-owned tool loop", () => {
     expect(activity[0]).toMatchObject({ toolCallId: "call-1", toolName: "add", args: { a: 2, b: 3 } });
     expect(activity[1]).toMatchObject({ toolCallId: "call-1", toolName: "add", isError: false });
 
-    // Exactly one role announcement and one finish_reason chunk for the whole Run, and it is
-    // never "tool_calls" — callers are never asked to execute anything themselves.
+    // Exactly one role announcement and one finish_reason chunk for the whole Run, and for a
+    // server-executed Tool it is never "tool_calls" — the caller is not asked to execute
+    // anything. The opt-in exception is a client-executed Tool (ADR-0006), covered in
+    // `run-client-tools.test.ts`.
     expect(chunks.filter((c) => c.choices[0].delta.role === "assistant")).toHaveLength(1);
     const finishChunks = chunks.filter((c) => c.choices[0].finish_reason !== null);
     expect(finishChunks).toHaveLength(1);
